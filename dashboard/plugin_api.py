@@ -7,7 +7,8 @@ Corre DENTRO del dashboard (detrás de su auth). Reglas:
 - Entrar/salir: las MISMAS funciones del MCP (mcp_servidor.conectar / salir) en un subproceso
   `systemd-run --scope` con timeout: el vigía que lanza `conectar` queda en su propio scope y no muere
   si se reinicia el dashboard, ni cuenta contra su MemoryHigh.
-- Calendar solo lectura. Nada se escribe en el chat de la reunión (el saludo lo pone la sesión al entrar).
+- Calendar: lectura, salvo crear un evento en dos pasos (revisar → crear con vale, meetbot.propuestas).
+  Nada se escribe en el chat de la reunión (el saludo lo pone la sesión al entrar).
 """
 import hashlib
 import json
@@ -37,7 +38,7 @@ REPO = _localizar_repo(AQUI, os.environ)
 if REPO not in sys.path:
     sys.path.append(REPO)  # append: nunca sombrea módulos del dashboard
 
-from meetbot import calendario, config  # noqa: E402
+from meetbot import calendario, config, propuestas  # noqa: E402
 from meetbot import mcp_servidor as m  # noqa: E402
 
 PY = "/usr/bin/python3"
@@ -71,9 +72,10 @@ _accion = threading.Lock()
 class ErrorPanel(Exception):
     """Error con código HTTP sugerido."""
 
-    def __init__(self, msg, codigo=400):
+    def __init__(self, msg, codigo=400, detalle=None):
         super().__init__(msg)
         self.codigo = codigo
+        self.detalle = detalle  # cuerpo del error cuando no basta el texto (cruces)
 
 
 # ---------- puras ----------
@@ -837,6 +839,51 @@ def ejecutar(accion, arg=None, runner=None):
     return {"ok": rc == 0 and not out.startswith("No pude"), "salida": out}
 
 
+# ---------- crear evento (dos pasos) y capacidades ----------
+def _propuesta(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except propuestas.ErrorPropuesta as e:
+        raise ErrorPanel(str(e), e.codigo, {"mensaje": str(e), "cruces": e.cruces} if e.cruces else None)
+
+
+def revisar_panel(body, http=None, ahora=None, env=None):
+    return _propuesta(propuestas.revisar, body, http=http, ahora=ahora, env=env)
+
+
+def crear_panel(body, http=None, ahora=None, env=None):
+    """Del cuerpo solo cuentan el vale y acepta_cruce; cualquier otra clave se rechaza."""
+    if not isinstance(body, dict) or set(body) - {"vale", "acepta_cruce"}:
+        raise ErrorPanel("Para crear solo se envían vale y acepta_cruce.")
+    try:
+        return _propuesta(propuestas.crear, body.get("vale"), body.get("acepta_cruce", False),
+                          http=http, ahora=ahora, env=env)
+    finally:
+        olvidar_agenda()  # también si falló: pudo quedar creado
+
+
+def version_plugin():
+    try:
+        with open(os.path.join(os.path.dirname(AQUI), "plugin.yaml"), encoding="utf-8") as f:
+            v = re.search(r"^version:\s*(\S+)\s*$", f.read(), re.M)
+    except OSError:
+        return ""
+    return v.group(1) if v else ""
+
+
+def capacidades():
+    """`chat` solo si la guardia del plugin está cargada en ESTE proceso y es de esta misma versión."""
+    version = version_plugin()
+    chat = False
+    try:
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()  # idempotente; el register() del plugin deja la marca
+        chat = bool(version) and getattr(sys.modules.get("_meetbot_guardia"), "version", None) == version
+    except Exception:  # noqa: BLE001  (sin Hermes no hay chat)
+        pass
+    return {"version": version, "chat": chat, "crear_eventos": True}
+
+
 # ---------- página móvil (misma API, sin Desktop) ----------
 def pagina_movil():
     with open(os.path.join(AQUI, "movil.html"), encoding="utf-8") as f:
@@ -856,7 +903,7 @@ else:
         try:
             return _sano(fn(*a, **k))  # único punto de saneado de la salida
         except ErrorPanel as e:
-            raise HTTPException(status_code=e.codigo, detail=str(e))
+            raise HTTPException(status_code=e.codigo, detail=_sano(e.detalle) or str(e))
 
     @router.get("/estado")
     def ruta_estado(reunion: str = "", desde: int = 0, lineas: str = ""):
@@ -885,6 +932,18 @@ else:
     def ruta_salir(body: dict | None = None):
         olvidar_agenda()
         return _http(ejecutar, "salir")
+
+    @router.post("/evento/revisar")
+    def ruta_evento_revisar(body: dict):
+        return _http(revisar_panel, body)
+
+    @router.post("/evento/crear")
+    def ruta_evento_crear(body: dict):
+        return _http(crear_panel, body)
+
+    @router.get("/capacidades")
+    def ruta_capacidades():
+        return _http(capacidades)
 
     @router.get("/movil", response_class=HTMLResponse)
     def ruta_movil():

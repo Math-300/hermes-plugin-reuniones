@@ -1,21 +1,30 @@
 # Reuniones — plugin de Hermes Desktop para el meet-bot
 
-Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen por temas, decisiones y tareas, estado de la sesión, agenda de la semana, historial con búsqueda y filtros (Meet, Zoom o con tareas) y botones para entrar o salir de una reunión.
+Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen por temas, decisiones y tareas, estado de la sesión, agenda de la semana, historial con búsqueda y filtros (Meet, Zoom o con tareas), botones para entrar o salir de una reunión, chat con Sara y propuestas para crear reuniones.
 
 ## Qué necesita
 
 Este paquete es solo la interfaz. Para funcionar necesita el **backend meet-bot** (paquete Python `meetbot`) en el servidor donde corre el dashboard de Hermes. Sin él, el backend del panel no arranca y dice qué falta. Si `meetbot` no está dos niveles por encima de `dashboard/`, define la variable de entorno `MEETBOT_REPO` con la carpeta que lo contiene.
 
+El **chat con Sara** y **crear reuniones** necesitan además el servidor actualizado a la v0.4.0 y su panel reiniciado: el chat, para cargar la guardia de solo consulta; crear reuniones, para cargar las rutas nuevas. Hasta entonces el panel nuevo muestra un aviso y el resto del panel sigue funcionando.
+
 ## Estructura
 
 | Ruta | Qué es |
 |---|---|
-| `plugin.yaml`, `__init__.py` | mitad de agente (vacía: no añade tools ni hooks) |
+| `plugin.yaml`, `__init__.py` | mitad de agente: guardia `pre_tool_call` que limita el chat del panel a solo consulta; no añade tools |
 | `dashboard/manifest.json` | declara el backend (pestaña oculta en el dashboard web) |
-| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway |
+| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway; incluye `/capacidades`, `/evento/revisar` y `/evento/crear` |
 | `dashboard/index.js`, `dashboard/movil.html` | interfaz del dashboard y página de solo lectura para el celular |
-| `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial) y comandos de paleta |
+| `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial), comandos de paleta, chat con Sara y tarjetas para crear reuniones |
 | `docs/index.html` | página de actualización (GitHub Pages): abre el diálogo de instalación de Hermes |
+
+## Chat con Sara y crear reuniones (v0.4.0)
+
+- **Chat:** responde el perfil principal de Hermes (Sara, perfil `default`) por el gateway, en una sesión propia y oculta (`source` `meetbot-panel`) por reunión, separada del chat principal. La respuesta llega en streaming; el dictado aparece si Hermes Desktop lo ofrece y hay sugerencias según el momento (antes, en vivo, después).
+- **Solo consulta:** una guardia del plugin (`pre_tool_call`) permite solo una lista de herramientas de consulta (reuniones, Plataforma, búsqueda web y lectura de skills) y leer archivos dentro de las carpetas de reuniones, notas y skills de Hermes. Lo demás se bloquea, igual que las rutas de secretos.
+- **Crear reuniones:** Sara propone una tarjeta; nada se crea hasta pulsar **Confirmar y crear**. El servidor revisa la propuesta y entrega un vale de un solo uso que vence a los 10 minutos, avisa de cruces de horario y evita duplicados. Los correos de invitación están apagados por defecto. No edita ni borra eventos existentes.
+- **Pruebas:** el chat se probó contra el gateway simulado del arnés y con pruebas unitarias; aún no se ha probado en Hermes Desktop real.
 
 ## Instalar en Hermes Desktop (con el backend ya activo en el servidor)
 
@@ -31,5 +40,7 @@ El enlace `plugin-desktop` instala solo la mitad de escritorio y no toca el serv
 ## Actualizar
 
 Desde la v0.3.1 el panel avisa cuando hay una versión más nueva en este repo. Pulsa **Actualizar**: se abre [la página de actualización](https://math-300.github.io/hermes-plugin-reuniones/) en el navegador, ahí **Abrir Hermes** y en el diálogo **Install**. Para saberlo, el panel lee `plugin.yaml` de este repo como mucho cada 6 horas (1 hora si falla) y no envía datos propios.
+
+Para que el chat y la guardia de solo consulta (y las rutas de crear reuniones) funcionen hay que actualizar también el servidor y reiniciar su panel. Mientras falte, el panel nuevo muestra un aviso y el resto sigue funcionando.
 
 A mano: abre el mismo enlace de arriba y pulsa **Install**; `force=1` reemplaza la copia anterior. *Rescan* no descarga versiones nuevas de la mitad de escritorio cuando el backend es remoto.

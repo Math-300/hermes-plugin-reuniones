@@ -1,7 +1,7 @@
 {
   "name": "meetbot-reuniones",
   "label": "Reuniones",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Datos del panel Reuniones (meet-bot) para Hermes Desktop.",
   "tab": { "hidden": true },
   "entry": "index.js",
