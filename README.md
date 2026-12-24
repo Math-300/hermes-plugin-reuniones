@@ -1,6 +1,6 @@
 # Reuniones — plugin de Hermes Desktop para el meet-bot
 
-Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen, estado de la sesión, agenda del día y botones para entrar o salir de una reunión de Meet o Zoom.
+Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen por temas, decisiones y tareas, estado de la sesión, agenda de la semana, historial con búsqueda y filtros (Meet, Zoom o con tareas) y botones para entrar o salir de una reunión.
 
 ## Qué necesita
 
@@ -14,7 +14,7 @@ Este paquete es solo la interfaz. Para funcionar necesita el **backend meet-bot*
 | `dashboard/manifest.json` | declara el backend (pestaña oculta en el dashboard web) |
 | `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway |
 | `dashboard/index.js`, `dashboard/movil.html` | interfaz del dashboard y página de solo lectura para el celular |
-| `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` y comandos de paleta |
+| `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial) y comandos de paleta |
 
 ## Instalar en Hermes Desktop (con el backend ya activo en el servidor)
 
