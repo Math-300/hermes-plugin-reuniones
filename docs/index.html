@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-P6p56h0xdN0oACUzcaVHsqNq+mUhFEo4tarcVdt1II4='; style-src 'sha256-74EIg2IVNY3qzsKvI0AV2DoTEuh+e0wMk5OF535gPTM='">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Actualizar el panel Reuniones</title>
+<style>
+:root{color-scheme:light dark;--fondo:#faf8f5;--texto:#1b1100;--suave:#5c5246;--caja:#fff;--borde:#d9d1c5;--foco:#8a4b00}
+@media (prefers-color-scheme:dark){:root{--fondo:#17130e;--texto:#f4eee5;--suave:#c4b9a9;--caja:#221d16;--borde:#4a4235;--foco:#ffc266}}
+*{box-sizing:border-box}
+[hidden]{display:none}
+body{margin:0;background:var(--fondo);color:var(--texto);font:1rem/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:2rem 1rem 3rem}
+h1{font-size:1.5rem;line-height:1.25;margin:0 0 1.5rem}
+h2{font-size:1.1rem;margin:2.5rem 0 .5rem;padding-top:1.5rem;border-top:1px solid var(--borde)}
+#abrir{display:block;padding:1rem;border-radius:.5rem;background:#ff9800;color:#1b1100;font-size:1.2rem;font-weight:700;text-align:center;text-decoration:none}
+#abrir:hover{text-decoration:underline}
+:focus-visible{outline:3px solid var(--foco);outline-offset:3px}
+ol{padding-left:1.4rem}
+p,li{color:var(--suave)}
+code{display:block;padding:.75rem;border:1px solid var(--borde);border-radius:.5rem;background:var(--caja);color:var(--texto);font:.9rem/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;user-select:all}
+button{margin-top:.75rem;min-height:2.75rem;padding:.5rem 1rem;border:1px solid var(--borde);border-radius:.5rem;background:var(--caja);color:var(--texto);font:inherit;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<h1>Actualizar el panel Reuniones</h1>
+<a id="abrir" href="hermes://plugin-desktop/install?repo=Math-300/hermes-plugin-reuniones&amp;force=1">Abrir Hermes</a>
+<ol>
+<li>Pulsa <strong>Abrir Hermes</strong> y acepta el permiso del navegador.</li>
+<li>En Hermes, pulsa <strong>Install</strong>.</li>
+</ol>
+<h2>Si Hermes no se abre</h2>
+<p>En Windows, pulsa <strong>Win+R</strong>, pega este enlace y pulsa <strong>Enter</strong>.</p>
+<code id="enlace">hermes://plugin-desktop/install?repo=Math-300/hermes-plugin-reuniones&amp;force=1</code>
+<button type="button" id="copiar" hidden>Copiar enlace</button>
+<p id="aviso" role="status" aria-live="polite"></p>
+</main>
+<script>
+(function () {
+  var enlace = document.getElementById('abrir').getAttribute('href');
+  var boton = document.getElementById('copiar');
+  var aviso = document.getElementById('aviso');
+
+  function seleccionar() {
+    var rango = document.createRange();
+    rango.selectNodeContents(document.getElementById('enlace'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(rango);
+    aviso.textContent = 'No se pudo copiar. El enlace quedó seleccionado: pulsa Ctrl+C.';
+  }
+
+  boton.hidden = false;
+  boton.addEventListener('click', function () {
+    aviso.textContent = '';
+    try {
+      navigator.clipboard.writeText(enlace).then(function () {
+        aviso.textContent = 'Enlace copiado.';
+      }, seleccionar);
+    } catch (e) {
+      seleccionar();
+    }
+  });
+
+  // Un solo intento automático por pestaña: recargar o volver atrás no lo repite.
+  // Sin sessionStorage no se intenta; queda el botón. Tras 'load': antes cortaría la carga.
+  addEventListener('load', function () {
+    try {
+      if (!sessionStorage.getItem('reuniones-intento')) {
+        sessionStorage.setItem('reuniones-intento', '1');
+        location.href = enlace;
+      }
+    } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

@@ -12,6 +12,12 @@ const SONDEO_VIVO_MS = 2000 // reunión en curso: < 5 s de punta a punta
 const SONDEO_QUIETO_MS = 15000
 const SONDEO_AGENDA_MS = 120000
 const PAGINA_HISTORIAL = 20
+const VERSION = '0.3.1'
+const URL_VERSION = 'https://raw.githubusercontent.com/Math-300/hermes-plugin-reuniones/main/plugin.yaml'
+const PAGINA_ACTUALIZAR = 'https://math-300.github.io/hermes-plugin-reuniones/'
+const ENLACE_INSTALAR = 'hermes://plugin-desktop/install?repo=Math-300/hermes-plugin-reuniones&force=1'
+const HORA_MS = 3600000
+const REVISAR_VERSION_MS = 6 * HORA_MS
 const host = sdk.host
 const AVATAR_SARA = 'data:image/webp;base64,UklGRq4EAABXRUJQVlA4IKIEAAAwGQCdASpgAGAAPmEqkkakIiGhKPZqKIAMCWkAIQA6Sa/QOzb+tdJ75YkqmGPqh+d+WDnB3if8y3gGB/eh/nnGBUAP5h+2/snfwn+U/rn5ne0H8n/zX/a9wP+X/1H0bPX3+xXsS/rqY9j7l1/L6qWCeUEMQSp1hTesmG3DhO6sXOKKsYgeCC3BCmxCqVhFpCc4MJL85lTJV7PVBHCHmsa7Ji3pgiXaMFOojVYZpez0NI//wV4I3d09uHeLX1aq6YU8UayL0oF8toza0i9LozCH3DgA/vzA8pZIj5Ne0W3yZrn5ymD6HgfzStL7ioGeSqgMoOSknmSv07up06v7hjh4guRzarQb6Ipy4+kPu06p+TkXcBcZHR6ub55UJL3XpjB8/wRDwJP95PDzUZJ6ijZMv88rN679jS9S/AoypHnQ/6G0x+/8Q86gPJJtR+m9M0SUG7uann47pE6JjbS78jACZieSYvQrrWJo1/4j+qP5svnIuGIrD4EJzeXif4Zo32Pkf9Pn47WEzdmXJh3+Vs7bE42kElQkIM4i6MoXuBnSaJCqCCPdxKACu/qFdLv/nmzv62waRgobfoC9/dJ//VKc6x/3/I3uD/u3GlTE4jX1BHfxzsbf9XIPUR2svf3Q/0+WbY2S81vZj9sjWSC/4TSQq6s9bb1/gBTwmYqzw7Z1T7l3vRzazELobI5iKG74b97o+UqVYtFxdNcWQfdVOb6KkDG/Zh9CrLKnO8DE1Dds5dGAY7xBmm2/7VLyPg3MiUFN/icBG9BR5sAQkXDGq7aUGdCSJ2vGa/La/17eSVRBoBHRbiN9qO3OgoO9AXuR8i2ccniM/3s2JrrrfpFVH6/v/SvY1sSouNpzSNDQHmpzo0Grxz+A5p43ykMpOE7B3+AYgZvEl8CclGGV3b9EZlIDlzp8/LeR/hAZ2d4CyfemcWnrruDkKv/gYrUg1GXfNuovOi0dag879Ak3qIQBtk5UQhDIUPioQUGsiRBkpLZdPOEk7pDPSRPt/M4LhKFc3LhkhhIV+GFQtyfTXYpgv36ZNBMBRHFyraK1d3iX/GTzydIG1DwAXt7mm0NYeDQA/WUtfxxCein8siCKNeqecxHyVZyYJ5jap1Qm3fRSYFypIW22fljf/CRp3PIv/gdr1hIMw+GoGenV5MsUH0zOQopMEAShBgN4fs0ZELjRVITclGZAnymiPWU6faJc87EnWexwmGC/B9M9h5/+a/mnccHVu0GAvVLyPTv6AEGGafEfdRF0g9u3yCjc1QRovA+n9vO9c6YHBh59XESwwhjIhaGACsS9Md9DtmUGfTFufbi2FVV9zRP/qyonYQ+a5GJJh+D4XbZX1mf5/9Ul0U+9OHvYNK2sDl8bKdnyWZVQHqRnDIzpNHnyOmkWERZYAeSwNSqSYpSEkdfXwLdUEwmtWadL529wbu/shVMEsT3Ydt6o8eZeIZ9k1eRrtqrLvhv59sQ/ODR1a9QlPLhC+ouIUo4ABzNiEfnzAAsVzRgToD6JY5EY8hicRAv4CTr1IA0BVvL/99/xt+4kic1wBM5gvM3CNVLi1hzRFjVuxG1eb9kAAAAA'
 
@@ -421,8 +427,49 @@ function crearCompartido(ctx) {
     }
   }
 
+  // Versión publicada: como mucho una consulta cada 6 h (1 h si falla), aunque se recargue. Falla en silencio.
+  const version = almacen({ nueva: null, oculta: null })
+  let enVuelo = null // compartida entre los dos montajes
+  let memoria = null // respaldo si el almacenamiento no guarda
+  const esVersion = v => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v)
+  const esRegistro = r => Number.isFinite(r?.ts) && (r.version === null || esVersion(r.version))
+  const publicar = v => version.set({ nueva: v && v.localeCompare(VERSION, undefined, { numeric: true }) > 0 ? v : null })
+
+  async function consultarVersion() {
+    const g = guardado(ctx)
+    const anotar = r => {
+      memoria = r
+      try {
+        g.set('version', r)
+      } catch {}
+    }
+    let leido
+    try {
+      leido = g.get('version', null)
+    } catch {}
+    const previo = esRegistro(leido) ? leido : memoria
+    const edad = previo ? Date.now() - previo.ts : -1 // negativa: el reloj cambió, se consulta
+    publicar(previo?.version)
+    if (edad >= 0 && edad < REVISAR_VERSION_MS) return REVISAR_VERSION_MS - edad
+    // Se anota antes como fallo: recargar a mitad de la consulta tampoco la repite.
+    anotar({ version: previo?.version ?? null, ts: Date.now() - REVISAR_VERSION_MS + HORA_MS })
+    try {
+      const r = await fetch(URL_VERSION, { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) })
+      // Solo X.Y.Z estable: una prerelease o cualquier otra cosa no casa.
+      const v = r.ok && (await r.text()).match(/^version:[ \t]*(['"]?)(\d+\.\d+\.\d+)\1[ \t]*(?:#.*)?\r?$/m)?.[2]
+      if (!v) return HORA_MS
+      anotar({ version: v, ts: Date.now() })
+      publicar(v)
+      return REVISAR_VERSION_MS
+    } catch {
+      return HORA_MS
+    }
+  }
+
   return {
     accion,
+    version,
+    revisarVersion: () => (enVuelo ||= consultarVersion().finally(() => (enVuelo = null))),
     vivo: { get: vivo.get, subscribe },
     ejecutar,
     verAnteriores,
@@ -1317,11 +1364,58 @@ function Historial({ ctx, hist, hoy, ancho, sel, setSel }) {
 /* ───────── Panel ───────── */
 
 const SECCIONES = [['agenda', 'Agenda'], ['vivo', 'En vivo'], ['historial', 'Historial']]
+// Franja «hay versión nueva». Hermes rechaza hermes:// en openExternal: se abre la página https.
+function Franja({ ctx, nueva, ocultar }) {
+  const [abierta, setAbierta] = useState(null) // null sin pulsar; true o false según openExternal
+  const [copia, setCopia] = useState(null) // 'ok' | 'manual'
+  // Un doble clic o Enter sostenido cuenta como una sola pulsación.
+  const toques = useRef({})
+  const unaVez = (clave, fn) => () => {
+    const antes = toques.current[clave] || 0
+    toques.current[clave] = Date.now()
+    if (Date.now() - antes > 800) fn()
+  }
+  const abrir = async () => {
+    let ok = false
+    try {
+      ok = await ctx.os?.openExternal?.(PAGINA_ACTUALIZAR)
+    } catch {}
+    setAbierta(!!ok)
+  }
+  const copiar = async () => {
+    let ok = false
+    try {
+      ok = await ctx.os?.writeClipboard?.(ENLACE_INSTALAR)
+    } catch {}
+    if (!ok) {
+      try {
+        await navigator.clipboard.writeText(ENLACE_INSTALAR)
+        ok = true
+      } catch {}
+    }
+    setCopia(ok ? 'ok' : 'manual')
+  }
+  return h('div', { className: 'mb-banner res mb-act', role: 'status' },
+    h('span', null, `Hay versión nueva: ${nueva} (tienes la ${VERSION})`),
+    h('div', null,
+      h(Boton, { tipo: 'chico suave', onClick: unaVez('abrir', abrir) }, 'Actualizar'),
+      h(Boton, { tipo: 'chico fantasma', onClick: ocultar }, 'Después')),
+    abierta !== null && h('p', null,
+      copia === 'ok' ? 'Enlace copiado. Pégalo en Win+R y pulsa Enter.'
+        : copia === 'manual' ? 'No pude copiarlo. Selecciona el enlace y pégalo en Win+R.'
+          : abierta ? 'Se abrió la página de actualización en tu navegador. Pulsa «Abrir Hermes» y luego «Install».'
+            : 'No pude abrir la página. Copia el enlace y pégalo en Win+R.',
+      copia === 'manual' && h('code', null, ENLACE_INSTALAR),
+      h(Boton, { tipo: 'chico suave', onClick: unaVez('copiar', copiar) }, 'Copiar enlace')))
+}
+
 function Panel({ ctx }) {
   const raiz = useRef(null)
   const compartido = compartidoDe(ctx)
   const { d, lineas, frescas, lote, nuevoAviso, error: errorEstado, antes } = useAlmacen(compartido.vivo)
   const { ocupado, msg } = useAlmacen(compartido.accion)
+  const { nueva, oculta } = useAlmacen(compartido.version)
+  useSondeo(compartido.revisarVersion, [ctx])
   const [medida, setMedida] = useState({ w: 0, h: 0 })
   const [vista, setVista] = useState('agenda')
   const [pedido, setPedido] = useState(null)
@@ -1484,6 +1578,9 @@ function Panel({ ctx }) {
         ? h('button', { type: 'button', className: 'mb-mini', onClick: abrirVivo, 'aria-label': rotulo, title: `${tituloDe(d)} · en vivo` }, h('span', { className: 'mb-dka' }, h(Sara), h('i')), h(Cronometro, { datos: d }))
         : dock(true))),
     h('div', { className: 'mb-main' },
+      // Nunca durante una reunión, ni antes de saber si la hay.
+      nueva && nueva !== oculta && (d || errorEstado) && !enCurso && !ocupado &&
+        h(Franja, { key: nueva, ctx, nueva, ocultar: () => compartido.version.set({ oculta: nueva }) }),
       ocupado && h('div', { className: 'mb-banner', role: 'status' }, h(Onda),
         ocupado.tipo === 'entrar'
           ? h('div', null, h('b', null, `Sara está entrando a «${ocupado.titulo}»`),
@@ -1637,6 +1734,11 @@ position:relative;height:100%;min-height:0;width:100%;display:flex;overflow:hidd
 .mbr .mb-banner.res{justify-content:space-between;background:var(--mb-hover);border-color:var(--mb-l2)}
 .mbr .mb-banner.res>span{flex:1 1 200px;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:7.5em;overflow:auto}
 .mbr .mb-banner.res.mal{background:color-mix(in srgb,var(--mb-red) 10%,transparent);border-color:color-mix(in srgb,var(--mb-red) 30%,transparent)}
+.mbr .mb-banner.mb-act{gap:4px 12px;padding-top:6px;padding-bottom:6px}
+.mbr .mb-banner.mb-act>div{flex:none;display:flex;gap:6px}
+.mbr .mb-act .mb-btn.suave{color:color-mix(in srgb,var(--mb-atx) 70%,var(--mb-t1))}
+.mbr .mb-act p{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0;color:var(--mb-t2)}
+.mbr .mb-act code{flex-basis:100%;min-width:0;overflow-wrap:anywhere;user-select:all;font-size:11.5px;color:var(--mb-t1)}
 .mbr .mb-pasos{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px;color:var(--mb-t3);margin-top:1px;white-space:pre}
 .mbr .mb-pasos .ya{color:var(--mb-atx);font-weight:650}
 .mbr .mb-pasos .hecho{color:var(--mb-green)}

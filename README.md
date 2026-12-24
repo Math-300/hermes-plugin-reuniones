@@ -15,6 +15,7 @@ Este paquete es solo la interfaz. Para funcionar necesita el **backend meet-bot*
 | `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway |
 | `dashboard/index.js`, `dashboard/movil.html` | interfaz del dashboard y página de solo lectura para el celular |
 | `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial) y comandos de paleta |
+| `docs/index.html` | página de actualización (GitHub Pages): abre el diálogo de instalación de Hermes |
 
 ## Instalar en Hermes Desktop (con el backend ya activo en el servidor)
 
@@ -29,4 +30,6 @@ El enlace `plugin-desktop` instala solo la mitad de escritorio y no toca el serv
 
 ## Actualizar
 
-Abre el mismo enlace y pulsa **Install**: `force=1` reemplaza la copia anterior. *Rescan* no descarga versiones nuevas de la mitad de escritorio cuando el backend es remoto.
+Desde la v0.3.1 el panel avisa cuando hay una versión más nueva en este repo. Pulsa **Actualizar**: se abre [la página de actualización](https://math-300.github.io/hermes-plugin-reuniones/) en el navegador, ahí **Abrir Hermes** y en el diálogo **Install**. Para saberlo, el panel lee `plugin.yaml` de este repo como mucho cada 6 horas (1 hora si falla) y no envía datos propios.
+
+A mano: abre el mismo enlace de arriba y pulsa **Install**; `force=1` reemplaza la copia anterior. *Rescan* no descarga versiones nuevas de la mitad de escritorio cuando el backend es remoto.
