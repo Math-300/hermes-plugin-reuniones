@@ -1,0 +1,9 @@
+name: meetbot-reuniones
+version: 0.2.0
+description: Panel Reuniones del meet-bot de Sara (transcripción en vivo, avisos del vigía, resumen, estado, agenda, entrar/salir).
+author: Dev (MathAI)
+manifest_version: 1
+kind: standalone
+provides_tools: []
+provides_hooks: []
+requires_env: []

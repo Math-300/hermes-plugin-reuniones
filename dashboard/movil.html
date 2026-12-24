@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Reuniones</title>
+<style>
+:root{color-scheme:light dark;--fg:#1c1c1e;--mut:#6e6e73;--lin:#d2d2d7;--bg:#fff;--acc:#0a84ff;--ok:#30a14e;--warn:#b7791f;--bad:#d1242f}
+@media (prefers-color-scheme:dark){:root{--fg:#f2f2f7;--mut:#98989f;--lin:#38383a;--bg:#000;--acc:#0a84ff;--ok:#32d74b;--warn:#ffd60a;--bad:#ff453a}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:env(safe-area-inset-top) 12px 40px}
+header{position:sticky;top:0;background:var(--bg);padding:10px 0 6px;border-bottom:1px solid var(--lin);z-index:2}
+h1{font-size:17px;margin:0;display:flex;gap:8px;align-items:center}.dot{width:9px;height:9px;border-radius:50%;background:var(--mut)}
+.dot.vivo{background:var(--ok)}.dot.espera{background:var(--warn)}.dot.mal{background:var(--bad)}
+.chips{color:var(--mut);font-size:13px;margin-top:4px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:16px 0 6px}
+.av{border-left:3px solid var(--warn);padding:6px 8px;margin-bottom:6px;background:color-mix(in srgb,var(--warn) 12%,transparent);border-radius:0 8px 8px 0}
+.av small{color:var(--mut);display:block}.res{white-space:pre-wrap;color:var(--mut)}
+.ln{padding:5px 0;border-bottom:1px solid var(--lin)}.ln small{color:var(--mut)}.ln b{font-weight:600}
+.ev{display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--lin)}.ev span{color:var(--mut);width:44px}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header><h1><span id="dot" class="dot"></span><span id="tit">Reuniones</span></h1><div id="chips" class="chips"></div></header>
+<div id="err" class="err"></div>
+<h2>Avisos del vigía</h2><div id="avisos"></div>
+<h2>Hacia dónde va</h2><div id="res" class="res"></div>
+<h2>Transcripción <small id="n"></small></h2><div id="tr"></div>
+<h2>Agenda de hoy</h2><div id="ag"></div>
+<script>
+(function(){
+  var total=0,reunion=null,vivo=false;
+  var EST={dentro:['vivo','Dentro'],sala_espera:['espera','Sala de espera'],conectando:['espera','Conectando'],terminado:['','Terminó'],error:['mal','Error'],rechazado:['mal','Rechazado']};
+  function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+  function get(u){return fetch(u,{credentials:'same-origin',cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status+(r.status==401?' — inicia sesión en /login':''));return r.json()})}
+  function linea(l){var d=el('div','ln');var m=el('small',null,l.hora+' ');m.appendChild(el('b',null,l.hablante));d.appendChild(m);d.appendChild(el('div',null,l.texto));return d}
+  function pintar(r){
+    document.getElementById('err').textContent='';
+    if(!r.hay_reunion){document.getElementById('tit').textContent=r.mensaje||'Sin reuniones';return}
+    var e=r.estado,t=EST[e.estado]||['',e.estado];vivo=r.en_curso;
+    document.getElementById('dot').className='dot '+t[0];
+    document.getElementById('tit').textContent=(vivo?'':'Última · ')+((r.evento&&r.evento.titulo)||e.codigo);
+    document.getElementById('chips').textContent=t[1]+' · '+(e.participantes==null?'?':e.participantes)+' participantes · '+r.total+' líneas'+(e.latencia_p50_s!=null?' · latencia '+e.latencia_p50_s+'/'+e.latencia_p95_s+' s':'')+(vivo?(' · vigía '+(e.vigia?'activo':'apagado')):'');
+    var av=document.getElementById('avisos');av.textContent='';
+    if(!r.avisos.length)av.appendChild(el('div','res','Sin avisos.'));
+    r.avisos.slice(0,5).forEach(function(a){var d=el('div','av');d.appendChild(el('small',null,a.etiqueta+' · '+a.hora));d.appendChild(el('div',null,a.texto));av.appendChild(d)});
+    document.getElementById('res').textContent=r.resumen.texto||'Aún sin resumen.';
+    var tr=document.getElementById('tr');
+    if(r.reunion!==reunion||r.desde<total){tr.textContent='';reunion=r.reunion}
+    var abajo=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-80;
+    r.lineas.forEach(function(l){tr.appendChild(linea(l))});
+    total=r.desde+r.lineas.length;document.getElementById('n').textContent=total+' líneas';
+    if(abajo&&r.lineas.length)tr.lastChild.scrollIntoView({block:'end'});
+  }
+  function sondear(){get('estado?desde='+total).then(pintar).catch(function(e){document.getElementById('err').textContent=e.message}).then(function(){setTimeout(sondear,vivo?2500:15000)})}
+  function agenda(){get('agenda?dias=1').then(function(r){var g=document.getElementById('ag');g.textContent='';if(!r.ok){g.textContent=r.error;return}if(!r.eventos.length)g.textContent='Sin eventos hoy.';r.eventos.forEach(function(ev){var d=el('div','ev');d.appendChild(el('span',null,ev.todo_dia?'día':ev.hora));d.appendChild(el('div',null,ev.titulo));g.appendChild(d)})}).catch(function(){})}
+  sondear();agenda();setInterval(agenda,120000);
+})();
+</script>
+</body>
+</html>
