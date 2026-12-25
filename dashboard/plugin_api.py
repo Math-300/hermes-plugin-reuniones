@@ -40,13 +40,18 @@ REPO = _localizar_repo(AQUI, os.environ)
 if REPO not in sys.path:
     sys.path.append(REPO)  # append: nunca sombrea módulos del dashboard
 
-from meetbot import calendario, cierre, config, propuestas  # noqa: E402
+from meetbot import alertas, calendario, cierre, config, momento, propuestas  # noqa: E402
 from meetbot import mcp_servidor as m  # noqa: E402
+# fuente única de fecha, hora y emparejado evento <-> carpeta
+from meetbot.momento import (RX_REUNION, _codigo, _dict, _edad, _estado_de, _evento_de, _inicio,  # noqa: E402
+                             _marcar_sara, _propio, _reunion_en_curso, _reuniones_de, _viva, elegir)
 
 PY = "/usr/bin/python3"
-RX_REUNION = re.compile(r"^\d{4}-\d{2}-\d{2}_[a-z0-9-]{3,40}_\d{6}$")
 RX_EVENTO = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
-ACTIVOS = ("dentro", "sala_espera", "conectando", "iniciando", "desconocido")
+RX_VENTANA = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,99}")  # id que se inventa cada ventana del panel
+CAMPOS_MOMENTO = ("estado", "movida", "alargada", "cruza_con", "sara", "fin_fuente", "fin_real", "falta_min",
+                  "rechazada")
+CABECERA_MOMENTO = ("ahora_ms", "actuales", "proxima", "en_reunion", "vieja")
 TOPE_PRIMERA = 200  # líneas que se mandan en la primera carga
 TOPE_LOTE = 500
 ETIQUETAS = {
@@ -121,11 +126,6 @@ def validar_fecha(desde, hoy):
 
 def _hhmmss(iso):
     return iso[11:19] if isinstance(iso, str) else ""
-
-
-def _propio(ruta, nombre):
-    """¿El archivo resuelve dentro de su carpeta de reunión? (un symlink hacia fuera no se lee)."""
-    return os.path.realpath(os.path.join(ruta, nombre)).startswith(os.path.realpath(ruta) + os.sep)
 
 
 def _leer_lineas(ruta):
@@ -303,29 +303,6 @@ def bloques_de(texto):
 
 
 # ---------- lectura tolerante de una carpeta ----------
-def _dict(ruta):
-    try:
-        d = m._json(ruta) if _propio(*os.path.split(ruta)) else None
-    except RecursionError:
-        d = None
-    return d if isinstance(d, dict) else {}
-
-
-def _estado_de(ruta):
-    e = _dict(os.path.join(ruta, "estado.json"))
-    if not isinstance(e.get("escucha") or {}, dict):
-        del e["escucha"]
-    return e
-
-
-def _evento_de(ctx):
-    return ctx["evento"] if isinstance(ctx.get("evento"), dict) else {}
-
-
-def _codigo(e, nombre):
-    return str(e.get("codigo") or (nombre.split("_")[1] if "_" in nombre else ""))
-
-
 def _plataforma(codigo):
     if re.fullmatch(r"[a-z]{3}-[a-z]{4}-[a-z]{3}", codigo, re.I):
         return "meet"
@@ -355,16 +332,6 @@ def _hablantes(ls):
     return list(dict.fromkeys(str(d.get("hablante") or "?") for d in ls))
 
 
-def _inicio(e, nombre):
-    """Inicio real (datetime de Bogotá) o None. `estado.desde` NO sirve: la sesión lo pisa en cada cambio."""
-    h = nombre.rsplit("_", 1)[-1]
-    for s in ((e.get("escucha") or {}).get("desde"), f"{nombre[:10]}T{h[:2]}:{h[2:4]}:{h[4:6]}"):
-        d = m._fecha(s)
-        if d:
-            return (d if d.tzinfo else d.replace(tzinfo=calendario.BOGOTA)).astimezone(calendario.BOGOTA)
-    return None
-
-
 def _duraciones(e, ls, ini):
     """(texto como el del MCP, segundos|None)."""
     fin = m._fecha(e.get("actualizado"))
@@ -374,42 +341,6 @@ def _duraciones(e, ls, ini):
         return m._duracion({**e, "escucha": {"desde": ini and ini.isoformat()}}, ls), max(0, int((fin - ini).total_seconds()))
     except TypeError:  # falta una fecha o se mezclan con y sin zona
         return "?", None
-
-
-FRESCO_S = 180  # estado.json actualizado hace menos de esto = la sesión sigue viva
-ADMISION_S = 660  # entrando o en sala de espera solo se reescribe al cambiar (hasta 10 min)
-
-
-def _edad(e, ahora):
-    act = m._fecha((e or {}).get("actualizado"))
-    return int((ahora - act).total_seconds()) if act and act.tzinfo else None
-
-
-def _activa_fresca(e, ahora):
-    edad = _edad(e, ahora)
-    return (e or {}).get("estado") in ACTIVOS and edad is not None and edad < FRESCO_S
-
-
-def _viva(e, ahora):
-    """Estado activo y estado.json reciente. El enlace `actual` no cuenta: una sesión muerta lo deja."""
-    est, edad = (e or {}).get("estado"), _edad(e, ahora)
-    return est in ACTIVOS and edad is not None and edad < (FRESCO_S if est == "dentro" else ADMISION_S)
-
-
-def elegir(reunion, base, ahora):
-    """Carpeta a mostrar. Con id → esa. Sin id → `actual`; si el enlace falta (pasa: la sesión lo quita o
-    nunca llegó a ponerlo) la carpeta más reciente cuyo estado.json está activo y fresco; si no, la última
-    (mismo orden que mcp_servidor.resolver)."""
-    if reunion is None and not os.path.islink(os.path.join(base, "actual")):
-        for n in m._carpetas(base)[:3]:
-            if _activa_fresca(_estado_de(os.path.join(base, n)), ahora):
-                return m._confinar(base, n), n
-    if reunion is None:
-        return m.resolver(None, base)
-    # con id: solo la carpeta exacta (resolver además busca por código leyendo todos los estado.json)
-    if reunion not in m._carpetas(base):
-        raise m.ErrorReunion(f"No existe la reunión '{reunion}'.")
-    return m._confinar(base, reunion), reunion
 
 
 def estado_reunion(reunion=None, desde=0, base=None, ahora=None, lineas=None):
@@ -656,79 +587,6 @@ def historial_panel(q="", desde=0, limite=20, base=None, ahora=None, filtro=""):
 
 
 # ---------- agenda ----------
-def _reunion_en_curso(base, ahora):
-    """(id de evento, código) de la reunión en la que está Sara; None si no hay."""
-    try:
-        ruta, nombre = elegir(None, base, ahora)
-    except (m.ErrorReunion, OSError):
-        return None
-    e = _estado_de(ruta)
-    if not _viva(e, ahora):
-        return None
-    return _evento_de(_dict(os.path.join(ruta, "contexto.json"))).get("id"), _codigo(e, nombre).lower()
-
-
-def _codigo_enlace(enlace):
-    meet = calendario.RX_MEET.match(enlace)
-    return meet.group(0).rsplit("/", 1)[1] if meet else m.zoom.codigo_de(enlace)
-
-
-def _marcar_sara(evs, actual, ahora):
-    """Índice del evento en el que está Sara: por id si el contexto lo trae; si no, el de hoy con su mismo
-    código/enlace más cercano a ahora. Devuelve un conjunto de 0 o 1 índices."""
-    if not actual:
-        return set()
-    evento_id, codigo = actual
-    if evento_id:
-        return {i for i, e in enumerate(evs) if e.get("id") == evento_id}
-    hoy = ahora.strftime("%Y-%m-%d")
-    cerca = []
-    for i, e in enumerate(evs):
-        ini, fin = m._fecha(e.get("inicio")), m._fecha(e.get("fin"))
-        # solo los de hoy: las instancias de un evento recurrente comparten enlace
-        if _codigo_enlace(e.get("enlace") or "") != codigo or not (e.get("inicio") or "")[:10] <= hoy \
-                or not hoy <= (e.get("fin") or e.get("inicio") or "")[:10]:
-            continue
-        if ini and fin and ini.tzinfo and fin.tzinfo:
-            lejos = max((ini - ahora).total_seconds(), (ahora - fin).total_seconds(), 0)
-            cerca.append((lejos, -ini.timestamp(), i))
-        else:  # todo el día: solo si no hay uno con hora
-            cerca.append((float("inf"), 0, i))
-    return {min(cerca)[2]} if cerca else set()
-
-
-def _reuniones_de(evs, base):
-    """Por cada evento, id de la reunión guardada (la más reciente) o None. Solo disco, sin red."""
-    fechas = {(e.get("inicio") or "")[:10] for e in evs}
-    guardadas = []  # (nombre, id de evento, código, inicio), más reciente primero
-    for n in m._carpetas(base):
-        if n[:10] not in fechas or not RX_REUNION.match(n):
-            continue
-        try:
-            ruta = m._confinar(base, n)
-            est = _estado_de(ruta)
-            guardadas.append((n, _evento_de(_dict(os.path.join(ruta, "contexto.json"))).get("id"),
-                              _codigo(est, n).lower(), _inicio(est, n)))
-        except Exception:  # una carpeta rota no tumba la agenda
-            continue
-
-    def de(e):
-        fecha, ini = (e.get("inicio") or "")[:10], m._fecha(e.get("inicio"))
-        codigo = _codigo_enlace(e.get("enlace") or "")
-        for n, evento_id, cod, empezo in guardadas:
-            if n[:10] != fecha:
-                continue
-            if evento_id:
-                if evento_id == e.get("id"):
-                    return n
-            elif (not e.get("todo_dia") and cod == codigo and ini and ini.tzinfo and empezo
-                    and abs((empezo - ini).total_seconds()) <= 90 * 60):
-                return n
-        return None
-
-    return [de(e) for e in evs]
-
-
 def olvidar_agenda():
     with _candado_agenda:
         _cache_agenda.clear()
@@ -755,6 +613,30 @@ def _evento_panel(e, ahora, sara=False, reunion=None):
             "personas": _personas(e.get("asistentes"))[:12], "sara_dentro": sara, "reunion": reunion}
 
 
+def _sumar_momento(eventos, mom, ahora, primero, ultimo):
+    """Los eventos con su estado, más las canceladas y las sesiones sin evento que caen en el rango pedido."""
+    por_clave = {r["clave"]: r for r in mom.get("reuniones") or []}
+    for e in eventos:
+        r = por_clave.get(e["id"])
+        e["momento"] = r and {k: r[k] for k in CAMPOS_MOMENTO}
+    vistos = {e["id"] for e in eventos}
+    nuevos = []
+    for clave, r in por_clave.items():
+        if clave in vistos or not (r["estado"] == "cancelada" or r["reunion"]):
+            continue
+        e = _evento_panel(r, ahora, r["sara"] == "dentro", r["reunion"])
+        if e["fecha"] > ultimo or e["fecha_fin"] < primero:
+            continue
+        e.update(id=clave, momento={k: r[k] for k in CAMPOS_MOMENTO},
+                 ahora=r["estado"] in ("en_curso", "con_sara"), terminado=r["estado"] in ("terminada", "cancelada"))
+        if r["estado"] == "cancelada":
+            e["enlace"] = ""  # los paneles viejos no conocen `momento`: que no ofrezcan Entrar
+        nuevos.append(e)
+    if not nuevos:
+        return eventos
+    return sorted(eventos + nuevos, key=lambda e: (e["fecha"], "" if e["todo_dia"] else e["hora"]))
+
+
 def agenda_panel(dias=1, http=None, ahora=None, env=None, cache_s=60, desde=None, base=None):
     """Eventos de `desde` (hoy) +dias-1 del calendario del usuario. SOLO lectura (calendario.eventos del MCP)."""
     try:
@@ -765,6 +647,11 @@ def agenda_panel(dias=1, http=None, ahora=None, env=None, cache_s=60, desde=None
     dia = validar_fecha(desde, ahora.date())
     cabecera = {"desde": dia.isoformat(), "dias": dias, "hoy": ahora.date().isoformat(),
                 "ahora": ahora.strftime("%H:%M")}
+    try:  # su propia caché de 60 s en disco, compartida con /alertas
+        mom = momento.momento(base=base, http=http, ahora=ahora, env=env, cache_s=cache_s)
+    except Exception:  # noqa: BLE001  (sin estado la agenda sigue como siempre)
+        mom = {}
+    cabecera.update((k, mom.get(k)) for k in CABECERA_MOMENTO)
     clave = (dia, dias)
     c = _cache_agenda.get(clave)
     if cache_s and c and time.monotonic() - c[0] < cache_s:
@@ -783,8 +670,60 @@ def agenda_panel(dias=1, http=None, ahora=None, env=None, cache_s=60, desde=None
                 _cache_agenda[clave] = (time.monotonic(), evs)
     base = m._base(base)
     dentro = _marcar_sara(evs, _reunion_en_curso(base, ahora), ahora)
-    return {"ok": True, "eventos": [_evento_panel(e, ahora, i in dentro, r)
-                                    for i, (e, r) in enumerate(zip(evs, _reuniones_de(evs, base)))], **cabecera}
+    eventos = [_evento_panel(e, ahora, i in dentro, r)
+               for i, (e, r) in enumerate(zip(evs, _reuniones_de(evs, base)))]
+    ultimo = (dia + timedelta(days=dias - 1)).isoformat()
+    return {"ok": True, "eventos": _sumar_momento(eventos, mom, ahora, dia.isoformat(), ultimo), **cabecera}
+
+
+# ---------- momento y alertas (DEV-162) ----------
+def _ahora(ahora):
+    return (ahora or datetime.now(calendario.BOGOTA)).astimezone(calendario.BOGOTA)
+
+
+def _ventana_valida(ventana):
+    if not isinstance(ventana, str) or not RX_VENTANA.fullmatch(ventana):
+        raise ErrorPanel("Id de ventana no válido.")
+    return ventana
+
+
+def momento_panel(base=None, http=None, ahora=None, env=None):
+    return momento.momento(base=base, http=http, ahora=ahora, env=env)
+
+
+def alertas_panel(ventana, base=None, http=None, ahora=None, env=None):
+    """Sondeo del Desktop: deja el latido y dice si hay algo que tomar. Nunca lleva contenido."""
+    _ventana_valida(ventana)
+    base, ahora = m._base(base), _ahora(ahora)
+    mom = momento_panel(base, http, ahora, env)
+    pronto = any(r["estado"] in ("proxima", "por_empezar") and r["falta_min"] is not None and r["falta_min"] <= 15
+                 and not r["rechazada"] for r in mom["reuniones"])
+    return {"momento": {"ahora_ms": mom["ahora_ms"], "en_reunion": mom["en_reunion"]},
+            "pendiente": bool(alertas.pendientes(mom, base, ahora)),
+            "cada_s": 20 if mom["en_reunion"] or pronto else 60}
+
+
+def tomar_panel(body, base=None, http=None, ahora=None, env=None):
+    """{ventana} toma; {ventana, reintento: true} pide otra vez lo entregado si la respuesta se perdió."""
+    extra = ("reintento",) if isinstance(body, dict) and "reintento" in body else ()
+    ventana, *resto = _cuerpo(body, "ventana", *extra)
+    _ventana_valida(ventana)
+    reintento = resto[0] if resto else False
+    if not isinstance(reintento, bool):
+        raise ErrorPanel("reintento debe ser true o false.")
+    base, ahora = m._base(base), _ahora(ahora)
+    return alertas.tomar(base, ahora, ventana, momento_panel(base, http, ahora, env), reintento)
+
+
+def prefs_panel(base=None):
+    return alertas.prefs(m._base(base))
+
+
+def guardar_prefs_panel(body, base=None, ahora=None):
+    try:
+        return alertas.guardar_prefs(m._base(base), body, ahora)
+    except ValueError as e:
+        raise ErrorPanel(str(e))
 
 
 def validar_destino(enlace=None, evento_id=None):
@@ -883,7 +822,8 @@ def capacidades():
         chat = bool(version) and getattr(sys.modules.get("_meetbot_guardia"), "version", None) == version
     except Exception:  # noqa: BLE001  (sin Hermes no hay chat)
         pass
-    return {"version": version, "chat": chat, "crear_eventos": True, "ficha": True, "cierre": True}
+    return {"version": version, "chat": chat, "crear_eventos": True, "ficha": True, "cierre": True,
+            "momento": True, "alertas": True}
 
 
 # ---------- ficha del cliente y cierre (F3/F4) ----------
@@ -1022,6 +962,26 @@ else:
     @router.get("/agenda")
     def ruta_agenda(dias: str = "1", desde: str = ""):
         return _http(agenda_panel, dias, desde=desde)
+
+    @router.get("/momento")
+    def ruta_momento():
+        return _http(momento_panel)
+
+    @router.get("/alertas")
+    def ruta_alertas(ventana: str = ""):
+        return _http(alertas_panel, ventana)
+
+    @router.post("/alertas/tomar")
+    def ruta_alertas_tomar(body: dict):
+        return _http(tomar_panel, body)
+
+    @router.get("/alertas/prefs")
+    def ruta_prefs():
+        return _http(prefs_panel)
+
+    @router.post("/alertas/prefs")
+    def ruta_prefs_guardar(body: dict):
+        return _http(guardar_prefs_panel, body)
 
     @router.get("/lineas")
     def ruta_lineas(reunion: str = "", desde: str = "0", limite: str = "500"):

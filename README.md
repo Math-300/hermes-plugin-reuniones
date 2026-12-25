@@ -14,7 +14,7 @@ El **chat con Sara**, **crear reuniones**, la **ficha previa** y el **cierre** n
 |---|---|
 | `plugin.yaml`, `__init__.py` | mitad de agente: guardia `pre_tool_call` que limita el chat del panel a solo consulta; no añade tools |
 | `dashboard/manifest.json` | declara el backend (pestaña oculta en el dashboard web) |
-| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway; incluye `/capacidades`, `/evento/revisar`, `/evento/crear`, `/ficha`, `/ficha/elegir`, `/cierre`, `/cierre/guardar`, `/cierre/proyectos`, `/cierre/tareas/revisar` y `/cierre/tareas/crear` |
+| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway; incluye `/capacidades`, `/evento/revisar`, `/evento/crear`, `/ficha`, `/ficha/elegir`, `/cierre`, `/cierre/guardar`, `/cierre/proyectos`, `/cierre/tareas/revisar`, `/cierre/tareas/crear`, `/momento`, `/alertas`, `/alertas/tomar` y `/alertas/prefs` |
 | `dashboard/index.js`, `dashboard/movil.html` | interfaz del dashboard y página de solo lectura para el celular |
 | `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial), comandos de paleta, chat con Sara, tarjetas para crear reuniones, ficha previa del cliente y cierre de la reunión |
 | `docs/index.html` | página de actualización (GitHub Pages): abre el diálogo de instalación de Hermes |
@@ -32,6 +32,15 @@ El **chat con Sara**, **crear reuniones**, la **ficha previa** y el **cierre** n
 - **Cierre:** cuando la reunión terminó, el panel deja editar el resumen, las decisiones, las tareas y el seguimiento; todo se guarda en la carpeta de la reunión. Un cambio desde otra ventana se detecta al guardar para no pisar lo escrito.
 - **Tareas a la Plataforma:** se eligen las tareas y el proyecto, se revisa y solo entonces se confirma; el servidor entrega un vale de un solo uso que vence a los 10 minutos. Antes de crear busca en la Plataforma la marca de la tarea para no duplicarla; si una tarea queda «sin confirmar», se espera un par de minutos y se vuelve a revisar y confirmar desde el panel, porque la nueva revisión busca primero. El responsable va escrito en la descripción y no se asigna en la Plataforma. Editar después una tarea ya creada no la cambia en la Plataforma.
 - **Seguimiento:** es un borrador editable para copiar. El panel no envía mensajes ni correos.
+
+## Estado real y alertas (v0.6.0)
+
+- **Estado y reloj:** el servidor dice la hora y el estado de cada reunión (próxima, por empezar, en curso, con Sara, terminada, cancelada o movida) y la agenda avisa de cruces. No depende del reloj del PC.
+- **Alertas sin abrir el panel:** 10 minutos antes (solo reuniones con enlace que no hayas rechazado), si Sara queda fuera, preguntas sin responder, contradicciones y resumen listo. Dentro de Hermes salen como aviso durante 60 segundos; fuera, como notificación del sistema. La primera consulta sale 5 segundos después de cargar.
+- **Privacidad:** por si se está compartiendo pantalla, solo dicen «Sara tiene un aviso» durante una reunión, en el último minuto antes de que empiece otra, hasta 30 minutos después de una cuyo fin no está confirmado y cuando el calendario no está al día.
+- **Sin repetidos:** cada hecho avisa una vez. Si hay varios a la vez se juntan, y el de 10 minutos antes va primero con su botón **Entrar**. Si la respuesta se pierde por la red, el panel la pide de nuevo una sola vez.
+- **Silencios:** desde la campana, por una hora, por reunión, todo o por tipo de alerta. El aviso de 10 minutos antes que caiga en el silencio de una hora sale al terminar, si todavía sirve.
+- Necesita el servidor actualizado a la v0.6.0 y su panel reiniciado. Las alertas aún no se han probado en Hermes Desktop real.
 
 ## Instalar en Hermes Desktop (con el backend ya activo en el servidor)
 
