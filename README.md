@@ -1,6 +1,6 @@
 # Reuniones — plugin de Hermes Desktop para el meet-bot
 
-Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen por temas, decisiones y tareas, estado de la sesión, agenda de la semana, historial con búsqueda y filtros (Meet, Zoom o con tareas), botones para entrar o salir de una reunión, chat con Sara, propuestas para crear reuniones, ficha previa del cliente y cierre de la reunión con tareas a la Plataforma.
+Panel de **Reuniones** para Hermes Desktop: transcripción en vivo, avisos del vigía, resumen por temas, decisiones y tareas, estado de la sesión, agenda de la semana, historial con búsqueda y filtros (Meet, Zoom o con tareas), botones para entrar o salir de una reunión, entrada automática a las reuniones que marques, chat con Sara, propuestas para crear reuniones, ficha previa del cliente y cierre de la reunión con tareas a la Plataforma.
 
 ## Qué necesita
 
@@ -12,16 +12,16 @@ El **chat con Sara**, **crear reuniones**, la **ficha previa** y el **cierre** n
 
 | Ruta | Qué es |
 |---|---|
-| `plugin.yaml`, `__init__.py` | mitad de agente: guardia `pre_tool_call` que limita el chat del panel a solo consulta; no añade tools |
+| `plugin.yaml`, `__init__.py` | mitad de agente: guardia `pre_tool_call` que limita el chat del panel a solo consulta y le da el contexto de la reunión (`pre_llm_call`); no añade tools |
 | `dashboard/manifest.json` | declara el backend (pestaña oculta en el dashboard web) |
-| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway; incluye `/capacidades`, `/evento/revisar`, `/evento/crear`, `/ficha`, `/ficha/elegir`, `/cierre`, `/cierre/guardar`, `/cierre/proyectos`, `/cierre/tareas/revisar`, `/cierre/tareas/crear`, `/momento`, `/alertas`, `/alertas/tomar` y `/alertas/prefs` |
+| `dashboard/plugin_api.py` | backend en `/api/plugins/meetbot-reuniones/…`, detrás de la autenticación del gateway; incluye `/capacidades`, `/evento/revisar`, `/evento/crear`, `/ficha`, `/ficha/elegir`, `/cierre`, `/cierre/guardar`, `/cierre/proyectos`, `/cierre/tareas/revisar`, `/cierre/tareas/crear`, `/momento`, `/alertas`, `/alertas/tomar`, `/alertas/prefs`, `/auto`, `/auto/revisar`, `/agenda/siguiente` y `/chat/contexto` |
 | `dashboard/index.js`, `dashboard/movil.html` | interfaz del dashboard y página de solo lectura para el celular |
 | `desktop/plugin.js` | mitad de escritorio: panel lateral, página `/reuniones` (Agenda, En vivo, Historial), comandos de paleta, chat con Sara, tarjetas para crear reuniones, ficha previa del cliente y cierre de la reunión |
 | `docs/index.html` | página de actualización (GitHub Pages): abre el diálogo de instalación de Hermes |
 
 ## Chat con Sara y crear reuniones (v0.4.0)
 
-- **Chat:** responde el perfil principal de Hermes (Sara, perfil `default`) por el gateway, en una sesión propia y oculta (`source` `meetbot-panel`) por reunión, separada del chat principal. La respuesta llega en streaming; el dictado aparece si Hermes Desktop lo ofrece y hay sugerencias según el momento (antes, en vivo, después).
+- **Chat:** responde el perfil principal de Hermes (Sara, perfil `default`) por el gateway, en una sesión propia y oculta por reunión, separada del chat principal. La respuesta llega en streaming; el dictado aparece si Hermes Desktop lo ofrece y hay sugerencias según el momento (antes, en vivo, después).
 - **Solo consulta:** una guardia del plugin (`pre_tool_call`) permite solo una lista de herramientas de consulta (reuniones, Plataforma, búsqueda web y lectura de skills) y leer archivos dentro de las carpetas de reuniones, notas y skills de Hermes. Lo demás se bloquea, igual que las rutas de secretos.
 - **Crear reuniones:** Sara propone una tarjeta; nada se crea hasta pulsar **Confirmar y crear**. El servidor revisa la propuesta y entrega un vale de un solo uso que vence a los 10 minutos, avisa de cruces de horario y evita duplicados. Los correos de invitación están apagados por defecto. No edita ni borra eventos existentes.
 - **Pruebas:** el chat se probó contra el gateway simulado del arnés y con pruebas unitarias; aún no se ha probado en Hermes Desktop real.
@@ -42,6 +42,16 @@ El **chat con Sara**, **crear reuniones**, la **ficha previa** y el **cierre** n
 - **Silencios:** desde la campana, por una hora, por reunión, todo o por tipo de alerta. El aviso de 10 minutos antes que caiga en el silencio de una hora sale al terminar, si todavía sirve.
 - Necesita el servidor actualizado a la v0.6.0 y su panel reiniciado. Las alertas aún no se han probado en Hermes Desktop real.
 
+## Entrada automática y chat (v0.7.0)
+
+- **Entrar ahora** entra en el momento, con confirmación. El interruptor **Entra Sara** la programa para la hora de la reunión.
+- **Solo entra sola donde tú la marques** (con el interruptor, con la casilla al crear la reunión o con el botón de la tarjeta del chat). Que alguien invite a su cuenta no la hace entrar. En una serie marca solo esa fecha, salvo que elijas toda la serie.
+- **Funciona con Hermes Desktop cerrado**, desde el servidor, si su temporizador está activado. Si no lo está, el panel lo dice en vez de prometer una hora. Relee el evento justo antes de entrar, reintenta con límite, no abandona otra reunión en curso y no vuelve a entrar si la sacaste.
+- **Chat:** en pantalla ancha se abre a la derecha y se pliega a una pestaña; en angosta se escribe en el campo de abajo. Tu mensaje aparece al instante y el contexto de la reunión lo pone el servidor. «Entra a la de las 3» muestra una tarjeta: nada ocurre sin pulsar.
+- **Versión a la vista**, aviso de una sola vez al actualizar y, sin reuniones próximas en la semana, la siguiente que haya.
+- Necesita el servidor actualizado a la v0.7.0, con su panel **y su gateway** reiniciados. Mientras el gateway no se reinicie, el chat avisa que espera una recarga.
+- **La entrada automática y el chat nuevo aún no se han probado en una reunión real ni en Hermes Desktop de Windows.** Se probaron con pruebas automáticas y datos ficticios.
+
 ## Instalar en Hermes Desktop (con el backend ya activo en el servidor)
 
 1. Abre este enlace (pégalo en la barra del navegador o en Win+R):
@@ -57,6 +67,6 @@ El enlace `plugin-desktop` instala solo la mitad de escritorio y no toca el serv
 
 Desde la v0.3.1 el panel avisa cuando hay una versión más nueva en este repo. Pulsa **Actualizar**: se abre [la página de actualización](https://math-300.github.io/hermes-plugin-reuniones/) en el navegador, ahí **Abrir Hermes** y en el diálogo **Install**. Para saberlo, el panel lee `plugin.yaml` de este repo como mucho cada 6 horas (1 hora si falla) y no envía datos propios.
 
-Para que el chat y la guardia de solo consulta (y las rutas de crear reuniones, ficha previa y cierre) funcionen hay que actualizar también el servidor y reiniciar su panel. Mientras falte, el panel nuevo muestra un aviso y el resto sigue funcionando.
+Para que el chat, la guardia de solo consulta, la entrada automática y las rutas de crear reuniones, ficha previa y cierre funcionen hay que actualizar también el servidor y reiniciar su panel y su gateway. Mientras falte, el panel nuevo muestra un aviso y el resto sigue funcionando.
 
 A mano: abre el mismo enlace de arriba y pulsa **Install**; `force=1` reemplaza la copia anterior. *Rescan* no descarga versiones nuevas de la mitad de escritorio cuando el backend es remoto.

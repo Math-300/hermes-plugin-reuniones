@@ -13,6 +13,7 @@ Corre DENTRO del dashboard (detrás de su auth). Reglas:
 """
 import hashlib
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -40,7 +41,7 @@ REPO = _localizar_repo(AQUI, os.environ)
 if REPO not in sys.path:
     sys.path.append(REPO)  # append: nunca sombrea módulos del dashboard
 
-from meetbot import alertas, calendario, cierre, config, momento, propuestas  # noqa: E402
+from meetbot import alertas, autoentrada, calendario, cierre, config, momento, propuestas  # noqa: E402
 from meetbot import mcp_servidor as m  # noqa: E402
 # fuente única de fecha, hora y emparejado evento <-> carpeta
 from meetbot.momento import (RX_REUNION, _codigo, _dict, _edad, _estado_de, _evento_de, _inicio,  # noqa: E402
@@ -49,6 +50,7 @@ from meetbot.momento import (RX_REUNION, _codigo, _dict, _edad, _estado_de, _eve
 PY = "/usr/bin/python3"
 RX_EVENTO = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 RX_VENTANA = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,99}")  # id que se inventa cada ventana del panel
+RX_SESION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}")  # id guardado de una sesión de Hermes
 CAMPOS_MOMENTO = ("estado", "movida", "alargada", "cruza_con", "sara", "fin_fuente", "fin_real", "falta_min",
                   "rechazada")
 CABECERA_MOMENTO = ("ahora_ms", "actuales", "proxima", "en_reunion", "vieja")
@@ -73,6 +75,8 @@ TOPE_CARPETAS = 200
 _cupo_busqueda = threading.BoundedSemaphore(2)  # búsquedas con texto a la vez; la tercera recibe 429
 _candado_agenda = threading.Lock()
 _candado_historial = threading.Lock()
+_cache_siguiente = {}  # "s" -> (t, evento|None)
+SIGUIENTE_S, SIGUIENTE_DIAS, SIGUIENTE_TRAMO = 300, 90, 15
 _accion = threading.Lock()
 
 
@@ -590,9 +594,18 @@ def historial_panel(q="", desde=0, limite=20, base=None, ahora=None, filtro=""):
 def olvidar_agenda():
     with _candado_agenda:
         _cache_agenda.clear()
+        _cache_siguiente.clear()
 
 
-def _evento_panel(e, ahora, sara=False, reunion=None):
+def _auto(vista, e):
+    """`auto` de un evento del calendario o de una reunión de momento()."""
+    if vista is None or e.get("todo_dia"):
+        return None
+    return vista.de(e.get("id"), e.get("recurringEventId") or e.get("serie_id"), e.get("inicio"), e.get("fin"),
+                    e.get("enlace") or "")
+
+
+def _evento_panel(e, ahora, sara=False, reunion=None, vista=None):
     fin = m._fecha(e.get("fin"))
     ini = m._fecha(e.get("inicio"))
     todo_dia = bool(e.get("todo_dia"))
@@ -610,10 +623,11 @@ def _evento_panel(e, ahora, sara=False, reunion=None):
             "ahora": bool(ini and fin and ini.tzinfo and ini <= ahora <= fin),
             "fecha": fecha, "fecha_fin": fecha_fin,
             "minutos": int((fin - ini).total_seconds() // 60) if cronometrado else None,
-            "personas": _personas(e.get("asistentes"))[:12], "sara_dentro": sara, "reunion": reunion}
+            "personas": _personas(e.get("asistentes"))[:12], "sara_dentro": sara, "reunion": reunion,
+            "serie": bool(e.get("recurringEventId") or e.get("serie_id")), "auto": _auto(vista, e)}
 
 
-def _sumar_momento(eventos, mom, ahora, primero, ultimo):
+def _sumar_momento(eventos, mom, ahora, primero, ultimo, vista=None):
     """Los eventos con su estado, más las canceladas y las sesiones sin evento que caen en el rango pedido."""
     por_clave = {r["clave"]: r for r in mom.get("reuniones") or []}
     for e in eventos:
@@ -624,7 +638,7 @@ def _sumar_momento(eventos, mom, ahora, primero, ultimo):
     for clave, r in por_clave.items():
         if clave in vistos or not (r["estado"] == "cancelada" or r["reunion"]):
             continue
-        e = _evento_panel(r, ahora, r["sara"] == "dentro", r["reunion"])
+        e = _evento_panel(r, ahora, r["sara"] == "dentro", r["reunion"], vista)
         if e["fecha"] > ultimo or e["fecha_fin"] < primero:
             continue
         e.update(id=clave, momento={k: r[k] for k in CAMPOS_MOMENTO},
@@ -670,10 +684,13 @@ def agenda_panel(dias=1, http=None, ahora=None, env=None, cache_s=60, desde=None
                 _cache_agenda[clave] = (time.monotonic(), evs)
     base = m._base(base)
     dentro = _marcar_sara(evs, _reunion_en_curso(base, ahora), ahora)
-    eventos = [_evento_panel(e, ahora, i in dentro, r)
+    vista = autoentrada.Vista(base, ahora)
+    if vista.error:
+        cabecera["auto_error"] = vista.error
+    eventos = [_evento_panel(e, ahora, i in dentro, r, vista)
                for i, (e, r) in enumerate(zip(evs, _reuniones_de(evs, base)))]
     ultimo = (dia + timedelta(days=dias - 1)).isoformat()
-    return {"ok": True, "eventos": _sumar_momento(eventos, mom, ahora, dia.isoformat(), ultimo), **cabecera}
+    return {"ok": True, "eventos": _sumar_momento(eventos, mom, ahora, dia.isoformat(), ultimo, vista), **cabecera}
 
 
 # ---------- momento y alertas (DEV-162) ----------
@@ -688,7 +705,15 @@ def _ventana_valida(ventana):
 
 
 def momento_panel(base=None, http=None, ahora=None, env=None):
-    return momento.momento(base=base, http=http, ahora=ahora, env=env)
+    base, ahora = m._base(base), _ahora(ahora)
+    mom = momento.momento(base=base, http=http, ahora=ahora, env=env)
+    vista = autoentrada.Vista(base, ahora)
+    for r in mom["reuniones"]:
+        r["auto"] = _auto(vista, r)
+        r["serie"] = bool(r.pop("serie_id", None))
+    if vista.error:
+        mom["auto_error"] = vista.error
+    return mom
 
 
 def alertas_panel(ventana, base=None, http=None, ahora=None, env=None):
@@ -724,6 +749,174 @@ def guardar_prefs_panel(body, base=None, ahora=None):
         return alertas.guardar_prefs(m._base(base), body, ahora)
     except ValueError as e:
         raise ErrorPanel(str(e))
+
+
+# ---------- entrada automática (DEV-163) ----------
+def _releer(evento_id, http, ahora, env):
+    try:
+        return calendario.evento(evento_id, http=http, ahora=ahora, env=env)
+    except (calendario.ErrorCalendario, OSError):
+        raise ErrorPanel("No pude consultar el calendario; inténtalo de nuevo en un momento.", 502)
+
+
+def _horas(ev):
+    """(inicio, fin) con zona, o (None, None) si es de todo el día o no se entiende."""
+    ini, fin = m._fecha(ev.get("inicio")), m._fecha(ev.get("fin"))
+    ok = not ev.get("todo_dia") and ini and fin and ini.tzinfo and fin.tzinfo
+    return (ini, fin) if ok else (None, None)
+
+
+def _cruces_de(ev, ini, fin, http, ahora, env):
+    try:
+        evs = calendario.eventos(ini, fin, http=http, ahora=ahora, env=env)
+    except (calendario.ErrorCalendario, OSError):
+        return []
+    out = []
+    for e in evs:
+        a, b = _horas(e)
+        if a and e["id"] != ev["id"] and not e.get("rechazada") and a < fin and b > ini:
+            out.append({"titulo": e["titulo"], "hora": e["hora"]})
+    return out
+
+
+def _marcas_ok(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except autoentrada.Corrupto as e:
+        raise ErrorPanel(str(e), 503)
+    except OSError:
+        raise ErrorPanel("No pude guardar la marca en el servidor.", 500)
+
+
+def auto_panel(body, base=None, http=None, ahora=None, env=None):
+    """La única vía (con «Entra Sara» al crear) que pone una marca: un clic de Jheison."""
+    evento_id, on, alcance = _cuerpo(body, "evento_id", "activa", "alcance")
+    if not isinstance(evento_id, str) or not RX_EVENTO.fullmatch(evento_id):
+        raise ErrorPanel("Id de evento no válido.")
+    if not isinstance(on, bool):
+        raise ErrorPanel("activa debe ser true o false.")
+    if alcance not in ("instancia", "serie"):
+        raise ErrorPanel("alcance debe ser instancia o serie.")
+    base, ahora = m._base(base), _ahora(ahora)
+    _marcas_ok(autoentrada.leer, base)
+    en_sala = "Sara ya está entrando o dentro: usa Sacar a Sara."
+    cruces = []
+    if on:
+        ev = _releer(evento_id, http, ahora, env)
+        if ev is None:
+            raise ErrorPanel("No encuentro ese evento en el calendario.", 404)
+        if ev["cancelado"]:
+            raise ErrorPanel("Ese evento está cancelado.", 409)
+        ini, fin = _horas(ev)
+        if not ini:
+            raise ErrorPanel("Es un evento de todo el día: no hay hora a la que entrar.")
+        if fin <= ahora:
+            raise ErrorPanel("Esa reunión ya terminó.", 409)
+        if not ev["enlace"]:
+            raise ErrorPanel("El evento no tiene enlace de Meet o Zoom.")
+        if alcance == "serie" and not ev.get("recurringEventId"):
+            raise ErrorPanel("Ese evento no es parte de una serie.")
+        _marcas_ok(autoentrada.marcar, base, ev, ahora, alcance)
+        cruces = _cruces_de(ev, ini, fin, http, ahora, env)
+    else:
+        try:        # desactivar no exige que el evento exista
+            ev, leido = calendario.evento(evento_id, http=http, ahora=ahora, env=env), True
+        except (calendario.ErrorCalendario, OSError):
+            ev, leido = None, False
+    vista = _marcas_ok(autoentrada.Vista, base, ahora)
+    marca = vista.marcas["instancias"].get(evento_id) or {}
+    if not on and not leido and not marca and vista.marcas["series"]:
+        # puede ser de una serie marcada y no hay de dónde saberlo: decir «listo» dejaría a Sara entrando
+        raise ErrorPanel("No pude consultar el calendario y no sé si es de una serie marcada: no se quitó nada y "
+                         "puede que siga marcada. Inténtalo de nuevo en un momento.", 502)
+    serie = (ev or {}).get("recurringEventId") or marca.get("serie")
+    con_hora = ev if ev and _horas(ev)[0] else marca
+    actual = vista.de(evento_id, serie, con_hora["inicio"], con_hora["fin"], con_hora["enlace"]) if con_hora else None
+    if not on:
+        if actual and actual["estado"] in autoentrada.EN_SALA:
+            raise ErrorPanel(en_sala, 409)
+        try:
+            hecho = _marcas_ok(autoentrada.desmarcar, base, evento_id, alcance, serie)
+        except KeyError:        # instancia de serie sin registro propio: se guarda su excepción
+            if not ev or not _horas(ev)[0]:
+                raise ErrorPanel("No encuentro ese evento en el calendario.", 404)
+            _marcas_ok(autoentrada.exceptuar, base, ev, ahora)
+            hecho = _marcas_ok(autoentrada.desmarcar, base, evento_id, alcance, serie)
+        if not hecho:
+            raise ErrorPanel(en_sala, 409)
+        actual = None
+    olvidar_agenda()
+    return {"ok": True, "auto": actual, "cruces": cruces}
+
+
+def auto_revisar_panel(body, base=None, http=None, ahora=None, env=None):
+    """Solo consulta, para la tarjeta del chat: qué reuniones hay hacia esa hora y qué se puede hacer."""
+    fecha, hora = _cuerpo(body, "fecha", "hora")
+    try:
+        if not (isinstance(fecha, str) and isinstance(hora, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", fecha)
+                and re.fullmatch(r"\d{2}:\d{2}", hora)):
+            raise ValueError
+        pedido = datetime.fromisoformat(f"{fecha}T{hora}:00").replace(tzinfo=calendario.BOGOTA)
+    except ValueError:
+        raise ErrorPanel("Envía fecha (AAAA-MM-DD) y hora (HH:MM).")
+    base, ahora = m._base(base), _ahora(ahora)
+    if abs((pedido.date() - ahora.date()).days) > 370:
+        raise ErrorPanel("fecha fuera de rango.")
+    dia = pedido.replace(hour=0, minute=0)
+    try:
+        evs = calendario.eventos(dia, dia + timedelta(days=1), http=http, ahora=ahora, env=env)
+    except (calendario.ErrorCalendario, OSError):
+        raise ErrorPanel("No pude consultar el calendario; inténtalo de nuevo en un momento.", 502)
+    vista = autoentrada.Vista(base, ahora)
+    if vista.error:
+        raise ErrorPanel(vista.error, 503)
+    out = []
+    for e in evs:
+        ini, fin = _horas(e)
+        if not ini or ini.date() != pedido.date() \
+                or abs((ini - pedido).total_seconds()) > calendario.TOLERANCIA_MIN * 60:
+            continue
+        auto = _auto(vista, e)
+        pronto = ini - ahora <= timedelta(minutes=10)
+        estado = auto and auto["estado"]
+        motivo = "Sin enlace de Meet o Zoom." if not e["enlace"] else "Ya terminó." if fin <= ahora \
+            else "Sara ya está entrando o dentro." if estado in autoentrada.EN_SALA \
+            else "Ya está programada." if estado == "programada" and not pronto else None
+        out.append({"id": e["id"], "titulo": e["titulo"], "fecha": e["inicio"][:10], "hora": e["hora"],
+                    "fin": e["fin"][11:16], "puede": None if motivo else "entrar" if pronto else "programar",
+                    "motivo": motivo, "auto": auto})
+    return {"candidatas": out}
+
+
+def _buscar_siguiente(http, ahora, env):
+    ini = ahora
+    tope = ahora + timedelta(days=SIGUIENTE_DIAS)
+    while ini < tope:       # por tramos: 90 días de golpe pueden pasar del tope de páginas
+        fin = min(ini + timedelta(days=SIGUIENTE_TRAMO), tope)
+        for e in calendario.eventos(ini, fin, http=http, ahora=ahora, env=env):
+            a, b = _horas(e)
+            if a and b > ahora and not e.get("rechazada"):
+                return e
+        ini = fin
+    return None
+
+
+def siguiente_panel(base=None, http=None, ahora=None, env=None):
+    base, ahora = m._base(base), _ahora(ahora)
+    c = _cache_siguiente.get("s")
+    if c and 0 <= ahora.timestamp() - c[0] < SIGUIENTE_S and (c[1] is None or _horas(c[1])[1] > ahora):
+        ev = c[1]
+    else:
+        try:
+            ev = _buscar_siguiente(http, ahora, env)
+        except (calendario.ErrorCalendario, OSError):
+            raise ErrorPanel("No pude consultar el calendario; inténtalo de nuevo en un momento.", 502)
+        _cache_siguiente["s"] = (ahora.timestamp(), ev)
+    if ev is None:
+        return {"evento": None}
+    dentro = _marcar_sara([ev], _reunion_en_curso(base, ahora), ahora)
+    out = _evento_panel(ev, ahora, 0 in dentro, _reuniones_de([ev], base)[0], autoentrada.Vista(base, ahora))
+    return {"evento": dict(out, momento=None)}
 
 
 def validar_destino(enlace=None, evento_id=None):
@@ -792,15 +985,28 @@ def revisar_panel(body, http=None, ahora=None, env=None):
     return _propuesta(propuestas.revisar, body, http=http, ahora=ahora, env=env)
 
 
-def crear_panel(body, http=None, ahora=None, env=None):
+def crear_panel(body, http=None, ahora=None, env=None, base=None):
     """Del cuerpo solo cuentan el vale y acepta_cruce; cualquier otra clave se rechaza."""
     if not isinstance(body, dict) or set(body) - {"vale", "acepta_cruce"}:
         raise ErrorPanel("Para crear solo se envían vale y acepta_cruce.")
     try:
-        return _propuesta(propuestas.crear, body.get("vale"), body.get("acepta_cruce", False),
-                          http=http, ahora=ahora, env=env)
+        r = _propuesta(propuestas.crear, body.get("vale"), body.get("acepta_cruce", False),
+                       http=http, ahora=ahora, env=env)
     finally:
         olvidar_agenda()  # también si falló: pudo quedar creado
+    if r.pop("entra_sara", False):      # la casilla de la propuesta que Jheison confirmó con este clic
+        r.update(_marcar_creado(r, base, _ahora(ahora)))
+    return r
+
+
+def _marcar_creado(r, base, ahora):
+    try:        # si repite el clic no se reinicia una marca que ya está
+        base = m._base(base)
+        autoentrada.marcar(base, r, ahora, solo_si_falta=True)
+        return {"auto": autoentrada.Vista(base, ahora).de(r["id"], None, r["inicio"], r["fin"], r["enlace"])}
+    except Exception:  # noqa: BLE001  (el evento ya existe: se dice, no se falla)
+        return {"auto": None, "auto_error": "El evento quedó creado, pero no pude marcarlo para que Sara entre "
+                                            "sola: actívalo desde la agenda."}
 
 
 def version_plugin():
@@ -812,18 +1018,86 @@ def version_plugin():
     return v.group(1) if v else ""
 
 
-def capacidades():
-    """`chat` solo si la guardia del plugin está cargada en ESTE proceso y es de esta misma versión."""
-    version = version_plugin()
-    chat = False
+def _modulo_guardia():
+    """desktop-plugin/__init__.py (la mitad de agente): quién es del panel y qué reunión mira cada sesión."""
+    nombre = "meetbot_reuniones_guardia_api"
+    if nombre not in sys.modules:
+        spec = importlib.util.spec_from_file_location(nombre, os.path.join(os.path.dirname(AQUI), "__init__.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules[nombre] = mod
+    return sys.modules[nombre]
+
+
+def _sin_guardia(version, app=None):
+    """None si el proceso que EJECUTA los turnos del chat tiene la guardia de esta versión; si no, el motivo.
+    Con la retransmisión (`dashboard.sessions: gateway`) ese proceso es el gateway, no este. Ante la duda, motivo."""
     try:
         from hermes_cli.plugins import discover_plugins
-        discover_plugins()  # idempotente; el register() del plugin deja la marca
-        chat = bool(version) and getattr(sys.modules.get("_meetbot_guardia"), "version", None) == version
-    except Exception:  # noqa: BLE001  (sin Hermes no hay chat)
-        pass
-    return {"version": version, "chat": chat, "crear_eventos": True, "ficha": True, "cierre": True,
-            "momento": True, "alertas": True}
+        discover_plugins()  # idempotente; en modo legacy su register() deja la constancia de este proceso
+        from gateway import status
+        from hermes_cli import web_server_session_relay as relay
+        from hermes_constants import get_hermes_home
+        if app is None:
+            en_gateway = not relay.desktop_pool_backend() and relay.sessions_mode() == "gateway"
+        else:
+            en_gateway = getattr(app.state, "session_relay", None) is not None
+            if en_gateway != bool(relay._relay_wanted(app)):  # la configuración cambió desde el arranque
+                return "gateway_sin_guardia"
+        pid = status.get_running_pid(cleanup_stale=False) if en_gateway else os.getpid()
+        if not pid:
+            return "sin_gateway"
+        ruta = os.path.join(str(get_hermes_home()), "reuniones", "_guardia", f"{int(pid)}.json")
+        with open(ruta, encoding="utf-8") as f:
+            c = json.load(f)
+        inicio = status.get_process_start_time(pid)
+        if inicio is None or c["pid"] != pid or c["inicio"] != inicio \
+                or not set(_modulo_guardia().GANCHOS) <= set(c["ganchos"]):
+            return "gateway_sin_guardia"
+        return None if version and c["version"] == version else "version"
+    except Exception:  # noqa: BLE001  (sin Hermes, sin archivo o ilegible: no hay chat)
+        return "gateway_sin_guardia"
+
+
+def capacidades(base=None, ahora=None, app=None):
+    """`chat` y `contexto_servidor` solo si la guardia está donde corren los turnos (ver _sin_guardia)."""
+    version = version_plugin()
+    motivo = _sin_guardia(version, app)
+    return {"version": version, "chat": motivo is None, "contexto_servidor": motivo is None, "chat_motivo": motivo,
+            "crear_eventos": True, "ficha": True, "cierre": True,
+            "momento": True, "alertas": True, "auto": True,
+            "auto_activa": autoentrada.activa(m._base(base), _ahora(ahora)), "siguiente": True}
+
+
+# ---------- contexto del chat (lo inyecta el gancho pre_llm_call) ----------
+def chat_contexto_panel(body, base=None, http=None, ahora=None, env=None):
+    """Guarda qué reunión mira una sesión del panel. Título, fecha y hora los pone el servidor."""
+    sesion, rid = _cuerpo(body, "sesion", "reunion_id")
+    if not isinstance(sesion, str) or not RX_SESION.fullmatch(sesion):
+        raise ErrorPanel("Id de sesión no válido.")
+    if rid is not None and not (isinstance(rid, str) and (
+            RX_REUNION.fullmatch(rid) or (rid.startswith("ev:") and RX_EVENTO.fullmatch(rid[3:])))):
+        raise ErrorPanel("Id de reunión no válido.")
+    guardia = _modulo_guardia()
+    try:
+        del_panel = guardia._consultar(sesion)
+    except Exception:  # noqa: BLE001
+        raise ErrorPanel("No pude verificar la sesión; inténtalo de nuevo.", 503)
+    if del_panel is False:  # None = aún sin fila: se registra antes de su primer turno
+        raise ErrorPanel("Esa no es una sesión del chat del panel.", 404)
+    datos = {"reunion_id": rid, "titulo": "", "fecha": "", "hora": ""}
+    if rid and rid.startswith("ev:"):  # el gancho no usa la red: se deja aquí lo de eventos más lejanos
+        try:
+            ev = _evento_del_calendario(rid[3:], http=http, ahora=ahora, env=env)
+            datos.update(titulo=str(ev.get("titulo") or "")[:200], fecha=str(ev.get("inicio") or "")[:10],
+                         hora=str(ev.get("hora") or "")[:5])
+        except ErrorPanel:
+            pass
+    try:
+        guardia.guardar_contexto(m._base(base), sesion, datos, _ahora(ahora))
+    except OSError:
+        raise ErrorPanel("No pude guardar el contexto del chat.", 500)
+    return {"ok": True}
 
 
 # ---------- ficha del cliente y cierre (F3/F4) ----------
@@ -942,7 +1216,7 @@ def pagina_movil():
 
 # ---------- router (solo si hay FastAPI: los tests no lo necesitan) ----------
 try:
-    from fastapi import APIRouter, HTTPException
+    from fastapi import APIRouter, HTTPException, Request
     from fastapi.responses import HTMLResponse
 except ImportError:  # pragma: no cover
     router = None
@@ -962,6 +1236,18 @@ else:
     @router.get("/agenda")
     def ruta_agenda(dias: str = "1", desde: str = ""):
         return _http(agenda_panel, dias, desde=desde)
+
+    @router.get("/agenda/siguiente")
+    def ruta_siguiente():
+        return _http(siguiente_panel)
+
+    @router.post("/auto")
+    def ruta_auto(body: dict):
+        return _http(auto_panel, body)
+
+    @router.post("/auto/revisar")
+    def ruta_auto_revisar(body: dict):
+        return _http(auto_revisar_panel, body)
 
     @router.get("/momento")
     def ruta_momento():
@@ -1012,8 +1298,12 @@ else:
         return _http(crear_panel, body)
 
     @router.get("/capacidades")
-    def ruta_capacidades():
-        return _http(capacidades)
+    def ruta_capacidades(request: Request):
+        return _http(capacidades, app=request.app)
+
+    @router.post("/chat/contexto")
+    def ruta_chat_contexto(body: dict):
+        return _http(chat_contexto_panel, body)
 
     @router.post("/ficha")
     def ruta_ficha(body: dict):
