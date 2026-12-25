@@ -12,7 +12,7 @@ const SONDEO_VIVO_MS = 2000 // reunión en curso: < 5 s de punta a punta
 const SONDEO_QUIETO_MS = 15000
 const SONDEO_AGENDA_MS = 120000
 const PAGINA_HISTORIAL = 20
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const URL_VERSION = 'https://raw.githubusercontent.com/Math-300/hermes-plugin-reuniones/main/plugin.yaml'
 const PAGINA_ACTUALIZAR = 'https://math-300.github.io/hermes-plugin-reuniones/'
 const ENLACE_INSTALAR = 'hermes://plugin-desktop/install?repo=Math-300/hermes-plugin-reuniones&force=1'
@@ -971,6 +971,420 @@ function EnVivo({ ctx, d, lineas, frescas, ancho, hilo, salir, ocupado, siguient
       sub === 'tx' ? panel : h(Desplazable, null, rumbo)))
 }
 
+/* ───────── Ficha del cliente y cierre de la reunión ───────── */
+
+// Mensaje del servidor si lo manda (también en 410, 500, 502 y 503); si no, el genérico.
+const motivo = e => {
+  const texto = String(e?.message || e)
+  try {
+    const d = JSON.parse(texto.slice(texto.indexOf('{'))).detail
+    if (typeof d === 'string' && d !== 'Not Found') return d
+  } catch {}
+  return explicar(e).claro
+}
+const mandar = (ctx, ruta, body, timeoutMs = 60000) => ctx.rest(ruta, { method: 'POST', body, timeoutMs })
+
+async function copiarTexto(ctx, texto) {
+  try {
+    if (await ctx.os?.writeClipboard?.(texto)) return true
+  } catch {}
+  try {
+    await navigator.clipboard.writeText(texto)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// `hay`: false = el servidor no la tiene; undefined = aún no se sabe.
+function FaltaServidor({ chat, hay, que }) {
+  const { caps } = useAlmacen(chat.datos)
+  if (hay !== false && caps !== 'error') return null
+  return h('div', { className: 'mb-falta-srv', role: 'status' },
+    h('span', null, hay === false ? `${que} necesita que se actualice el servidor.` :
+      `No pude comprobar si el servidor tiene ${que.toLowerCase()}.`),
+    h(Boton, { tipo: 'chico fantasma', icono: 'recargar', onClick: chat.capacidades }, 'Comprobar de nuevo'))
+}
+
+const COMO = { elegido: 'Lo elegiste tú', reunion: 'Por una reunión guardada de este evento',
+  titulo: 'Por el título del evento' }
+const SECCIONES_FICHA = [['quien', 'Quién es'], ['acuerdos', 'Últimos acuerdos'], ['pendientes', 'Pendientes'],
+  ['lograr', 'Qué conviene lograr']]
+
+function Ficha({ ctx, ev }) {
+  const chat = chatDe(ctx)
+  const { ficha: hay } = useAlmacen(chat.ui)
+  return hay === true ? h(FichaDatos, { key: ev.id, ctx, chat, id: ev.id }) :
+    h(FaltaServidor, { chat, hay, que: 'La ficha del cliente' })
+}
+
+// Se monta con key={id}: una respuesta tardía de otro evento no llega a pintarse.
+function FichaDatos({ ctx, chat, id }) {
+  const [f, setF] = useState(null)
+  const [fallo, setFallo] = useState(null)
+  const [vuelta, setVuelta] = useState(0)
+  const [cambiando, setCambiando] = useState(false)
+  const [slug, setSlug] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  const enCurso = useRef(false)
+  const otraVez = () => {
+    setF(null)
+    setFallo(null)
+    setVuelta(n => n + 1)
+  }
+  useEffect(() => {
+    let vivo = true
+    mandar(ctx, '/ficha', { evento_id: id })
+      .then(x => vivo && setF(x))
+      .catch(e => vivo && (esNoEncontrado(e) ? chat.ui.set({ ficha: false }) :
+      setFallo(`No pude armar la ficha. ${motivo(e)}`)))
+    return () => void (vivo = false)
+  }, [ctx, id, vuelta])
+
+  const elegir = async nuevo => {
+    if (enCurso.current) return
+    enCurso.current = true
+    setGuardando(true)
+    try {
+      await mandar(ctx, '/ficha/elegir', { evento_id: id, slug: nuevo })
+      setCambiando(false)
+      setSlug('')
+      otraVez()
+    } catch (e) {
+      setFallo(`No pude guardar la elección. ${motivo(e)}`)
+    } finally {
+      enCurso.current = false
+      setGuardando(false)
+    }
+  }
+  const selector = () => h('div', { className: 'mb-elegir' },
+    h('label', { className: 'mb-cp' }, h('span', null, 'Elegir cliente'),
+      h('select', { 'aria-label': 'Elegir cliente', value: slug, disabled: guardando,
+        onChange: e => setSlug(e.target.value) },
+        h('option', { value: '' }, '— Elige un cliente —'),
+        f.clientes.map(c => h('option', { key: c.slug, value: c.slug }, c.nombre)))),
+    h(Boton, { tipo: 'chico', disabled: !slug || guardando, onClick: () => elegir(slug) }, 'Usar este cliente'))
+
+  const c = f?.cliente
+  return h('section', { className: 'mb-ficha', 'aria-label': 'Ficha del cliente' },
+    h('h4', { className: 'mb-bh' }, 'Ficha del cliente'),
+    fallo && h(Fallo, { texto: fallo, reintentar: otraVez }),
+    !f && !fallo && h('div', { className: 'mb-nada', role: 'status' }, 'Buscando lo que se sabe del cliente…'),
+    f && f.avisos.length > 0 && h('div', { className: 'mb-avisoficha', role: 'alert' },
+      h('b', null, h(Icono, { n: 'alerta', s: 15 }), 'La ficha puede estar incompleta'),
+      h('ul', null, f.avisos.map((a, i) => h('li', { key: i }, a)))),
+    f && !c && h(Fragment, null,
+      h('p', { className: 'mb-fuerte' }, 'No sé con seguridad de qué cliente es.'),
+      f.candidatos.length > 0 && h('ul', { className: 'mb-cands' }, f.candidatos.map(x => h('li', { key: x.slug },
+        h('div', null, h('b', null, x.nombre), h('small', null, x.motivo)),
+        h(Boton, { tipo: 'chico', disabled: guardando, 'aria-label': `Es ${x.nombre}`,
+          onClick: () => elegir(x.slug) }, 'Es este')))),
+      selector()),
+    c && h(Fragment, null,
+      h('div', { className: 'mb-cliente' },
+        h('b', null, c.nombre),
+        h('small', null, [c.empresa, COMO[f.como]].filter(Boolean).join(' · ')),
+        h('div', { className: 'mb-fila envuelve' },
+          h(Boton, { tipo: 'chico', 'aria-expanded': cambiando, onClick: () => setCambiando(!cambiando) },
+            'Cambiar cliente'),
+          f.como === 'elegido' && h(Boton, { tipo: 'chico', disabled: guardando,
+            onClick: () => elegir(null) }, 'Quitar elección'))),
+      cambiando && selector(),
+      SECCIONES_FICHA.map(([clave, titulo]) => h('section', { key: clave, className: 'mb-fsec' },
+        h('h5', null, titulo),
+        f[clave].length
+          ? h('ul', null, f[clave].map((x, i) => h('li', { key: i },
+              h('span', null, x.texto),
+              h('small', null, x.fuente, !(x.fecha && x.fuente.endsWith(String(x.fecha).slice(0, 10))) && [' · ',
+                h('span', { key: 'f', className: 'mb-fecha' },
+                  x.fecha ? String(x.fecha).slice(0, 10) : 'sin fecha')]))))
+          : h('p', { className: 'mb-dim mb-chico' },
+            f.avisos.length ? 'Sin datos que mostrar. Revisa los avisos de arriba.' : 'Sin datos registrados.')))))
+}
+
+/* Cierre: el estado vive fuera del componente, así lo escrito sobrevive a cambiar de reunión o de vista. */
+
+const CLAVES_CIERRE = ['resumen', 'decisiones', 'tareas', 'seguimiento']
+const borradorDe = v => ({
+  resumen: v.resumen,
+  decisiones: v.decisiones.map(d => ({ k: d.id, id: d.id, texto: d.texto })),
+  tareas: v.tareas.map(t => ({ k: t.id, id: t.id, texto: t.texto, responsable: t.responsable || '',
+    fecha: t.fecha || '', vence: t.vence || '' })),
+  seguimiento: v.seguimiento
+})
+const sinClave = x => (Array.isArray(x) ? x.map(({ k, ...y }) => y) : x)
+const cambiosDe = (v, b) => {
+  if (!v) return {}
+  const antes = borradorDe(v)
+  return Object.fromEntries(CLAVES_CIERRE.filter(c =>
+    JSON.stringify(sinClave(antes[c])) !== JSON.stringify(sinClave(b[c]))).map(c => [c, sinClave(b[c])]))
+}
+const sucio = x => Object.keys(cambiosDe(x.v, x.b)).length > 0
+
+function crearCierre(ctx, reunion) {
+  const s = almacen({ v: null, b: null, fallo: null, guardando: false, guardado: false, errorGuardar: null,
+    conflicto: false, proyectos: null, falloProyectos: null, proyecto: '', marcadas: {}, rev: null, revisando: false,
+      creando: false, res: null, falloTareas: null })
+  const chat = chatDe(ctx)
+  const ruta = `/cierre?reunion=${encodeURIComponent(reunion)}`
+  let turno = 0 // de lecturas
+  let serie = 0 // de revisiones: cualquier cambio deja vieja la que esté en camino
+  let pidiendoProyectos = false
+  const invalidar = () => {
+    serie++
+    s.set({ rev: null, revisando: false, falloTareas: null })
+  }
+  async function cargar(descartar) {
+    if (!descartar && sucio(s.get())) return
+    const mio = ++turno
+    s.set({ fallo: null })
+    try {
+      const v = await leer(ctx, ruta, () => mio === turno, 30000)
+      if (mio !== turno || (!descartar && sucio(s.get()))) return
+      if (descartar || v.version !== s.get().v?.version) invalidar()
+      s.set({ v, b: borradorDe(v), conflicto: false, errorGuardar: null })
+    } catch (e) {
+      if (mio !== turno) return
+      if (esNoEncontrado(e)) chat.ui.set({ cierre: false })
+      else s.set({ fallo: motivo(e) })
+    }
+  }
+  return {
+    ...s,
+    cargar,
+    editar(cambio) {
+      invalidar()
+      s.set({ b: { ...s.get().b, ...cambio }, guardado: false })
+    },
+    async guardar() {
+      const { v, b, guardando } = s.get()
+      const cambios = cambiosDe(v, b)
+      if (guardando || !Object.keys(cambios).length) return
+      s.set({ guardando: true, errorGuardar: null, guardado: false })
+      try {
+        const r = await mandar(ctx, '/cierre/guardar', { reunion, version: v.version, cambios })
+        turno++ // una lectura anterior al guardado ya no sirve
+        invalidar()
+        const quedan = new Set(r.tareas.map(t => t.id))
+        const marcadas = Object.fromEntries(Object.entries(s.get().marcadas).filter(([id]) => quedan.has(id)))
+        s.set({ v: r, b: borradorDe(r), guardado: true, conflicto: false, marcadas, res: null })
+      } catch (e) {
+        if (explicar(e).codigo === 409) s.set({ conflicto: true })
+        else s.set({ errorGuardar: motivo(e) })
+      } finally {
+        s.set({ guardando: false })
+      }
+    },
+    async proyectos() {
+      if (pidiendoProyectos || s.get().proyectos) return
+      pidiendoProyectos = true
+      s.set({ falloProyectos: null })
+      try {
+        s.set({ proyectos: await leer(ctx, '/cierre/proyectos', () => true, 30000) })
+      } catch (e) {
+        s.set({ falloProyectos: motivo(e) })
+      }
+      pidiendoProyectos = false
+    },
+    elegirProyecto(proyecto) {
+      invalidar()
+      s.set({ proyecto })
+    },
+    marcar(id, si) {
+      invalidar()
+      s.set({ marcadas: { ...s.get().marcadas, [id]: si } })
+    },
+    async revisar(ids) {
+      const x = s.get()
+      if (x.revisando || x.creando || sucio(x) || !x.proyecto || !ids.length) return
+      const mio = ++serie
+      s.set({ revisando: true, rev: null, falloTareas: null, res: null,
+        marcadas: Object.fromEntries(ids.map(id => [id, true])) })
+      try {
+        const rev = await mandar(ctx, '/cierre/tareas/revisar',
+          { reunion, version: x.v.version, proyecto_id: Number(x.proyecto), ids })
+        if (mio === serie) s.set({ rev, revisando: false })
+      } catch (e) {
+        if (mio !== serie) return
+        s.set({ revisando: false, falloTareas: `No pude revisar. ${motivo(e)}`,
+          ...(explicar(e).codigo === 409 && { conflicto: true }) })
+      }
+    },
+    async crear() {
+      const { rev, creando, v } = s.get()
+      if (creando || !rev?.vale) return
+      s.set({ creando: true, falloTareas: null })
+      try {
+        const res = await mandar(ctx, '/cierre/tareas/crear', { vale: rev.vale }, 180000)
+        const hechas = Object.fromEntries([...res.creadas, ...res.ya].map(x => [x.id, x.plataforma]))
+        const marcadas = Object.fromEntries(Object.entries(s.get().marcadas).filter(([id]) => !hechas[id]))
+        s.set({ res, rev: null, marcadas, v: { ...v,
+          tareas: v.tareas.map(t => (hechas[t.id] ? { ...t, plataforma: hechas[t.id] } : t)) } })
+        cargar()
+      } catch (e) {
+        s.set(
+          { rev: null, falloTareas: `No pude confirmar la creación. ${motivo(e)} Vuelve a revisar: no se duplicará.` })
+      } finally {
+        s.set({ creando: false })
+      }
+    }
+  }
+}
+const cierres = new WeakMap()
+const cierreDe = (ctx, reunion) => {
+  const m = cierres.get(ctx) || cierres.set(ctx, new Map()).get(ctx)
+  return m.get(reunion) || m.set(reunion, crearCierre(ctx, reunion)).get(reunion)
+}
+
+function Cierre({ ctx, reunion }) {
+  const chat = chatDe(ctx)
+  const { cierre: hay } = useAlmacen(chat.ui)
+  return hay === true ? h(CierreDatos, { ctx, reunion }) :
+    h(FaltaServidor, { chat, hay, que: 'El cierre de la reunión' })
+}
+
+function CierreDatos({ ctx, reunion }) {
+  const c = cierreDe(ctx, reunion)
+  const x = useAlmacen(c)
+  const { v, b } = x
+  const [copia, setCopia] = useState(null)
+  const nuevos = useRef(0)
+  useEffect(() => {
+    c.cargar()
+    return () => {
+      if (sucio(c.get())) host?.notify?.({ kind: 'warning', title: 'Cierre sin guardar',
+        message: 'Tus cambios siguen en ese cierre mientras no cierres la aplicación. Vuelve a él para guardarlos.' })
+    }
+  }, [c])
+  const faltanCrear = !!v?.tareas.some(t => !t.plataforma)
+  useEffect(() => {
+    if (faltanCrear) c.proyectos()
+  }, [c, faltanCrear])
+
+  if (!v) return x.fallo ? h(Fallo, { texto: `No pude leer el cierre. ${x.fallo}`, reintentar: () => c.cargar() }) :
+    h('div', { className: 'mb-nada', role: 'status' }, 'Cargando el cierre…')
+
+  const pendiente = sucio(x)
+  const quieto = x.guardando || x.creando
+  const estado = x.guardando ? 'Guardando…' : x.conflicto ? 'No se guardó' : x.errorGuardar ? 'Error al guardar' :
+    pendiente ? 'Cambios sin guardar' : x.guardado ? 'Guardado' : 'Sin cambios'
+  const barra = () => h('div', { className: 'mb-guardar' },
+    h('span', { className: `mb-chip${pendiente ? ' hoy' : ''}`, role: 'status' }, estado),
+    h(Boton, { tipo: 'pri chico', icono: 'check', disabled: !pendiente || quieto || x.conflicto, onClick: c.guardar },
+      'Guardar cambios'))
+  const cambiar = (lista, k, cambio) => c.editar({ [lista]: b[lista].map(i => (i.k === k ? { ...i, ...cambio } : i)) })
+  const quitar = (lista, k) => c.editar({ [lista]: b[lista].filter(i => i.k !== k) })
+  const anadir = (lista, base) => c.editar({ [lista]: [...b[lista],
+    { k: `nuevo-${Date.now()}-${nuevos.current++}`, ...base }] })
+  const area = (etiqueta, value, onChange, rows = 2) =>
+    h('label', { className: 'mb-cp' }, h('span', null, etiqueta),
+      h('textarea', { 'aria-label': etiqueta, value, rows, onChange: e => onChange(e.target.value) }))
+  const campo = (etiqueta, type, value, onChange, maxLength) =>
+    h('label', { className: 'mb-cp' }, h('span', null, etiqueta),
+      h('input', { 'aria-label': etiqueta, type, value, maxLength, onChange: e => onChange(e.target.value) }))
+  const equis = (etiqueta, onClick) =>
+    h('button', { type: 'button', className: 'mb-x', 'aria-label': etiqueta, title: 'Quitar', onClick },
+      h(Icono, { n: 'cerrar', s: 14 }))
+
+  const enPlataforma = Object.fromEntries(v.tareas.filter(t => t.plataforma).map(t => [t.id, t.plataforma]))
+  const ids = v.tareas.filter(t => !t.plataforma && x.marcadas[t.id]).map(t => t.id)
+  const textoDe = id => v.tareas.find(t => t.id === id)?.texto || id
+  const razon = pendiente ? 'Guarda los cambios antes de pasar tareas a la Plataforma.'
+    : !x.proyecto ? 'Elige un proyecto.' : !ids.length ? 'Marca al menos una tarea.' : ''
+  const rev = x.rev
+  const n = rev?.tareas.length || 0
+  const resultado = (titulo, items, pintar, mal) => items.length > 0 &&
+    h('div', { className: mal ? 'mb-mal' : undefined }, h('b', null, titulo),
+      h('ul', null, items.map(i => h('li', { key: i.id }, pintar(i)))))
+  const hecha = i => `${i.plataforma.codigo} — ${textoDe(i.id)}`
+
+  return h('div', { className: 'mb-cierre' },
+    x.conflicto && h('div', { className: 'mb-nota mal', role: 'alert' },
+      h('span', null,
+        'El cierre cambió en otra ventana y no se guardó. Lo que escribiste sigue aquí: ' +
+          'copia lo que quieras conservar antes de recargar.'),
+      h(Boton, { tipo: 'chico', icono: 'recargar', onClick: () => c.cargar(true) }, 'Recargar y descartar lo mío')),
+    x.errorGuardar && h('div', { className: 'mb-nota mal', role: 'alert' },
+      h('span', null, `No se guardó. ${x.errorGuardar}`)),
+    x.fallo && h(Fallo, { texto: `No pude actualizar el cierre. ${x.fallo}`, reintentar: () => c.cargar() }),
+    v.nuevo_resumen && h('div', { className: 'mb-nota', role: 'status' },
+      h('span', null,
+        'El resumen de la reunión cambió después de guardar este cierre. Se conserva tu versión: nada se pisa.')),
+    barra(),
+    h('fieldset', { disabled: quieto },
+      area('Resumen', b.resumen, resumen => c.editar({ resumen }), 6),
+      h('h3', { className: 'mb-bh' }, 'Decisiones'),
+      h('ul', null, b.decisiones.map((d, i) => h('li', { key: d.k, className: 'mb-ci linea' },
+        area(`Decisión ${i + 1}`, d.texto, texto => cambiar('decisiones', d.k, { texto })),
+        equis(`Quitar decisión ${i + 1}`, () => quitar('decisiones', d.k))))),
+      h(Boton, { tipo: 'chico', icono: 'mas', onClick: () => anadir('decisiones', { texto: '' }) }, 'Añadir decisión'),
+      h('h3', { className: 'mb-bh' }, 'Tareas'),
+      h('ul', null, b.tareas.map((t, i) => h('li', { key: t.k, className: 'mb-ci' },
+        h('div', { className: 'mb-ci linea' },
+          area(`Tarea ${i + 1}`, t.texto, texto => cambiar('tareas', t.k, { texto })),
+          equis(`Quitar tarea ${i + 1}`, () => quitar('tareas', t.k))),
+        h('div', { className: 'mb-cps tres' },
+          campo('Responsable', 'text', t.responsable, responsable => cambiar('tareas', t.k, { responsable }), 100),
+          campo('Fecha dicha', 'text', t.fecha, fecha => cambiar('tareas', t.k, { fecha }), 100),
+          campo('Vence', 'date', t.vence, vence => cambiar('tareas', t.k, { vence }))),
+        enPlataforma[t.id]
+          ? h('p', { className: 'mb-enplat' }, h('span', { className: 'mb-chip' },
+            `En la Plataforma: ${enPlataforma[t.id].codigo}`),
+              h('small', null, 'Editar aquí no cambia la de la Plataforma.'))
+          : t.id
+            ? h('label', { className: 'mb-casilla' },
+                h('input', { type: 'checkbox', checked: !!x.marcadas[t.id],
+                  onChange: e => c.marcar(t.id, e.target.checked) }),
+                h('span', null, 'Pasar a la Plataforma'))
+            : h('p', { className: 'mb-dim mb-chico' }, 'Guarda para poder pasarla a la Plataforma.')))),
+      h(Boton, { tipo: 'chico', icono: 'mas', onClick: () =>
+        anadir('tareas', { texto: '', responsable: '', fecha: '', vence: '' }) }, 'Añadir tarea'),
+      h('h3', { className: 'mb-bh' }, 'Seguimiento'),
+      area('Borrador del mensaje', b.seguimiento, seguimiento => c.editar({ seguimiento }), 8),
+      h('div', { className: 'mb-fila envuelve' },
+        h(Boton, { tipo: 'chico', icono: 'enlace',
+          onClick: async () => setCopia((await copiarTexto(ctx, b.seguimiento)) ? b.seguimiento : false) }, 'Copiar'),
+        h('span', { className: 'mb-dim mb-chico', role: 'status' },
+          copia === false ? 'No pude copiar: selecciona el texto.' : copia === b.seguimiento ?
+            'Copiado. El panel no lo envía.' : 'El panel no lo envía.'))),
+    barra(),
+    h('section', { className: 'mb-tj', 'aria-label': 'Pasar tareas a la Plataforma' },
+      h('div', { className: 'mb-tjh' }, h(Icono, { n: 'tarea', s: 15 }), h('b', null, 'Pasar tareas a la Plataforma')),
+      !faltanCrear && h('p', { className: 'mb-dim mb-chico' },
+        v.tareas.length ? 'Todas las tareas ya están en la Plataforma.' : 'No hay tareas en este cierre.'),
+      faltanCrear && h(Fragment, null,
+        x.falloProyectos && h(Fallo, { texto: `No pude leer los proyectos. ${x.falloProyectos}`,
+          reintentar: c.proyectos }),
+        h('label', { className: 'mb-cp' }, h('span', null, 'Proyecto'),
+          h('select', { 'aria-label': 'Proyecto', value: x.proyecto, disabled: quieto || !x.proyectos,
+            onChange: e => c.elegirProyecto(e.target.value) },
+            h('option', { value: '' }, x.proyectos ? '— Elige un proyecto —' : 'Cargando proyectos…'),
+            (x.proyectos || []).map(p => h('option', { key: p.id, value: p.id }, `${p.nombre} (${p.clave})`)))),
+        razon && h('p', { className: 'mb-faltan' }, razon),
+        h('div', { className: 'mb-fila fin' },
+          h(Boton, { disabled: !!razon || x.revisando || quieto, onClick: () => c.revisar(ids) },
+            x.revisando ? 'Revisando…' : 'Revisar'))),
+      x.falloTareas && h('div', { className: 'mb-nota mal', role: 'alert' }, h('span', null, x.falloTareas)),
+      rev && h('div', { className: 'mb-rev', role: 'region', 'aria-label': 'Lo que se va a crear' },
+        n > 0 && h(Fragment, null,
+          h('b', null, `Se creará en ${rev.proyecto.nombre} (${rev.proyecto.clave}):`),
+          h('ol', null, rev.tareas.map(t => h('li', { key: t.id },
+            h('b', null, t.titulo),
+            h('p', null, t.descripcion_texto),
+            h('small', null, t.vence ? `Vence: ${t.vence}` : 'Sin fecha de vencimiento'))))),
+        resultado('Ya existen (no se repiten)', rev.ya, hecha),
+        h('div', { className: 'mb-fila fin' },
+          h(Boton, { tipo: 'pri', icono: 'check', disabled: !rev.vale || x.creando, onClick: c.crear },
+            x.creando ? 'Creando…' : n === 1 ? 'Crear 1 tarea' : `Crear ${n} tareas`))),
+      x.res && h('div', { className: 'mb-rev', role: 'status' },
+        resultado('Creadas', x.res.creadas, hecha),
+        resultado('Ya existían', x.res.ya, hecha),
+        resultado('No se crearon', x.res.fallidas, i => `${textoDe(i.id)}: ${i.mensaje}`, true),
+        x.res.fallidas.length > 0 && h('div', { className: 'mb-fila fin' },
+          h(Boton, { tipo: 'chico', icono: 'recargar', disabled: pendiente || !x.proyecto || x.revisando,
+            onClick: () => c.revisar(x.res.fallidas.map(i => i.id)) }, 'Volver a revisar')))))
+}
+
 /* ───────── Agenda ───────── */
 
 const ALTO_HORA = 60
@@ -1043,7 +1457,9 @@ function Rejilla({ dias, eventos, hoy, ahoraMin, estadoDe, sel, setSel, alto }) 
           d === hoy && ahoraVisible && h('div', { className: 'mb-ahora', style: { top: y(ahoraMin) } }))))))
 }
 
-function PanelEvento({ ev, st, ...acciones }) {
+const conFicha = (ev, st) => st !== 'paso' && !ev.todo_dia
+
+function PanelEvento({ ctx, ev, st, abierto, abrir, ...acciones }) {
   if (!ev) return h('div', { className: 'mb-card mb-evp' }, h('span', { className: 'mb-dim' }, 'No hay eventos en esta semana.'))
   const personas = ev.personas || []
   return h('div', { className: 'mb-card mb-evp' },
@@ -1055,7 +1471,10 @@ function PanelEvento({ ev, st, ...acciones }) {
       personas.length
         ? personas.map(p => h('div', { key: p }, h(Avatar, { nombre: p, s: 26 }), h('span', null, p)))
         : h('span', { className: 'mb-dim' }, ev.asistentes ? `${ev.asistentes} invitados` : 'Sin invitados en el evento')),
-    h('div', { className: 'mb-acc' }, h(BotonEvento, { ev, st, conAyuda: true, principal: true, ...acciones })))
+    h('div', { className: 'mb-acc' }, h(BotonEvento, { ev, st, conAyuda: true, principal: true, ...acciones })),
+    // Solo al abrirlo con un clic: el preseleccionado cambia solo con el reloj y no debe pedir nada.
+    conFicha(ev, st) && (abierto ? h(Ficha, { ctx, ev })
+      : h(Boton, { tipo: 'chico fantasma', icono: 'persona', onClick: abrir }, 'Ficha del cliente')))
 }
 
 function CampoEnlace({ entrar, haySara, ocupado }) {
@@ -1092,8 +1511,10 @@ function CampoEnlace({ entrar, haySara, ocupado }) {
     error && h('div', { className: 'mb-mal mb-chico', id, role: 'alert' }, error))
 }
 
-function Agenda({ ag, lunes, semana, setSemana, reintentar, ancho, w, alto, haySara, ocupado, entrar, abrirVivo, resumenDe, verResumen, ahora, sel, setSel, nuevaReunion }) {
+function Agenda({ ctx, ag, lunes, semana, setSemana, reintentar, ancho, w, alto, haySara, ocupado, entrar, abrirVivo,
+  resumenDe, verResumen, ahora, sel, setSel, nuevaReunion }) {
   const [diaSel, setDiaSel] = useState(null)
+  const [fichaDe, setFichaDe] = useState(null) // en angosto, el evento abierto
   const { eventos, hoy, viejo, error, cargando } = ag
   const estadoDe = ev => estadoEvento(ev, ahora, hoy)
   const dia7 = Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i))
@@ -1145,14 +1566,22 @@ function Agenda({ ag, lunes, semana, setSemana, reintentar, ancho, w, alto, hayS
               h('div', { className: 'mb-ic2' },
                 h('div', { className: 'mb-fila entre arriba' }, h('h3', null, ev.titulo), h(Estado, { st })),
                 h('div', { className: 'mb-fila envuelve' }, h(Plataforma, { p: plataforma(ev.enlace) }), h(Pila, { nombres: ev.personas || [], estable: true })),
-                h('div', null, h(BotonEvento, { ev, st, ...acciones(ev) }))))
+                h('div', { className: 'mb-fila envuelve' }, h(BotonEvento, { ev, st, ...acciones(ev) }),
+                  conFicha(ev, st) && h(Boton, { tipo: 'chico fantasma', icono: 'persona',
+                    'aria-expanded': fichaDe === ev.id, onClick: () => setFichaDe(fichaDe === ev.id ? null : ev.id) },
+                    'Ficha del cliente')),
+              ),
+              fichaDe === ev.id && conFicha(ev, st) && h(Ficha, { ctx, ev }))
           }))
         : h('div', { className: 'mb-card' }, vacioDia))
   } else {
     principal = h(Rejilla, { dias, eventos, hoy, ahoraMin: ahora, estadoDe, sel: elegido?.id, setSel, alto })
   }
 
-  const lateral = ancho && eventos?.length > 0 && h(PanelEvento, { ev: elegido, st: elegido && estadoDe(elegido), ...acciones(elegido) })
+  const lateral = ancho && eventos?.length > 0 && h(PanelEvento, {
+    ctx, ev: elegido, st: elegido && estadoDe(elegido), ...acciones(elegido),
+    abierto: !!elegido && sel === elegido.id, abrir: () => setSel(elegido.id)
+  })
   const enlace = h(CampoEnlace, { entrar, haySara, ocupado })
   return h('div', { className: 'mb-scroll' }, h('div', { className: 'mb-pad' },
     h('header', { className: 'mb-ph' },
@@ -1325,8 +1754,11 @@ function Detalle({ ctx, r, hoy, atras }) {
   // El índice y la transcripción pueden no traer a las mismas personas; las del hilo van primero (conservan su color).
   const hablantes = [...new Set([...(d?.hablantes || []), ...(r.hablantes || [])])]
   const codigo = r.codigo || d?.estado?.codigo
+  const terminada = !!d && !d.en_curso
   let cuerpo
-  if (tab === 'res') {
+  if (tab === 'cie') {
+    cuerpo = h(Cierre, { ctx, reunion: r.reunion })
+  } else if (tab === 'res') {
     cuerpo = fallo ? error(fallo, 'el resumen') : !d ? h('div', { className: 'mb-nada', role: 'status' }, 'Cargando…')
       : h(Fragment, null,
           h(Rumbo, { ctx, reunion: r.reunion, bloques: d.bloques, resumen: d.resumen, hablantes }),
@@ -1349,7 +1781,8 @@ function Detalle({ ctx, r, hoy, atras }) {
         h(Plataforma, { p: d?.estado?.plataforma ?? r.plataforma ?? plataforma(codigo) }),
         h('span', { className: 'mb-dim' }, [fechaRelativa(r.fecha, hoy), r.hora, r.duracion || d?.estado?.duracion].filter(Boolean).join(' · ')),
         h(Pila, { nombres: hablantes, s: 24 }))),
-    h(Pestanas, { base, clase: 'corto', valor: tab, cambiar: setTab, items: [['res', 'Resumen'], ['tx', 'Transcripción']] }),
+    h(Pestanas, { base, clase: 'corto', valor: tab, cambiar: setTab,
+      items: [['res', 'Resumen'], ['tx', 'Transcripción'], ...(terminada ? [['cie', 'Cierre']] : [])] }),
     h('div', { className: 'mb-tp', role: 'tabpanel', id: `${base}-panel`, 'aria-labelledby': `${base}-${tab}` }, cuerpo))
 }
 
@@ -1525,9 +1958,11 @@ function crearChat(ctx) {
       const r = await leer(ctx, '/capacidades', () => montados > 0)
       caps = !r.chat ? 'apagado' : puede ? 'listo' : 'sinsoporte'
       datos.set({ caps })
-      ui.set({ crear: r.crear_eventos !== false })
+      ui.set({ crear: r.crear_eventos !== false, ficha: r.ficha === true, cierre: r.cierre === true })
     } catch (e) {
-      datos.set({ caps: explicar(e).codigo === 404 ? 'viejo' : 'error' })
+      const viejo = explicar(e).codigo === 404
+      datos.set({ caps: viejo ? 'viejo' : 'error' })
+      if (viejo) ui.set({ ficha: false, cierre: false })
     }
     pidiendoCaps = false
   }
@@ -1943,19 +2378,7 @@ const cuandoCreada = inicio => `${fechaLarga(inicio.slice(0, 10))} · ${hora12(i
 function Creada({ ctx, c }) {
   const [copiado, setCopiado] = useState(false)
   const enlace = /^https:\/\//i.test(c.enlace) ? c.enlace : ''
-  const copiar = async () => {
-    let ok = false
-    try {
-      ok = await ctx.os?.writeClipboard?.(enlace)
-    } catch {}
-    if (!ok) {
-      try {
-        await navigator.clipboard.writeText(enlace)
-        ok = true
-      } catch {}
-    }
-    setCopiado(ok)
-  }
+  const copiar = async () => setCopiado(await copiarTexto(ctx, enlace))
   return h('section', { className: 'mb-tj creada', role: 'status', 'aria-label': 'Reunión creada' },
     h('div', { className: 'mb-tjh' }, h('span', { className: 'mb-dok' }, h(Icono, { n: 'check', s: 13 })), h('b', null, 'Reunión creada')),
     h('h4', null, c.titulo),
@@ -2509,7 +2932,9 @@ function Panel({ ctx }) {
   if (medida.w) {
     if (vista === 'agenda') {
       contenido = h(Agenda, {
-        ag, lunes, semana, setSemana, ancho, w: libre, sel: agSel, setSel: setAgSel, nuevaReunion: crearEventos ? nuevaReunion : null, alto: Math.min(668, Math.max(380, medida.h - (compacto ? 250 : 130))),
+        ctx, ag, lunes, semana, setSemana, ancho, w: libre, sel: agSel, setSel: setAgSel,
+          nuevaReunion: crearEventos ? nuevaReunion : null,
+            alto: Math.min(668, Math.max(380, medida.h - (compacto ? 250 : 130))),
         reintentar: () => setTickAgenda(n => n + 1), haySara: enCurso, ocupado: !!ocupado, entrar, abrirVivo, resumenDe, verResumen, ahora
       })
     } else if (vista === 'vivo') {
@@ -3032,6 +3457,61 @@ position:relative;height:100%;min-height:0;width:100%;display:flex;overflow:hidd
 .mbr .mb-modal.ancha .mb-tj.creada{border-radius:16px;padding-top:22px}
 .mbr .mb-modal .mb-tj p{margin:0}
 .mbr .mb-modal .mb-x.cierra{position:absolute;top:13px;right:10px;z-index:1}
+
+/* ficha y cierre */
+.mbr .mb-falta-srv{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:12px;color:var(--mb-t3)}
+.mbr .mb-ficha{display:flex;flex-direction:column;gap:10px;min-width:0;padding-top:12px;
+border-top:1px solid var(--mb-l2);overflow-wrap:anywhere}
+.mbr .mb-ficha .mb-bh{margin:0}
+.mbr .mb-item>.mb-ficha{grid-column:1/-1;margin-top:12px}
+.mbr .mb-fuerte{font-weight:650;text-wrap:balance}
+.mbr .mb-fecha{white-space:nowrap}
+.mbr .mb-cliente{display:flex;flex-direction:column;gap:2px}
+.mbr .mb-cliente>b{font-size:14.5px}
+.mbr .mb-ficha small,.mbr .mb-enplat small,.mbr .mb-rev small{font-size:11.5px;color:var(--mb-t3)}
+.mbr .mb-fsec h5{margin:0 0 4px;font-size:12.5px;font-weight:700;color:var(--mb-atx)}
+.mbr .mb-fsec ul{display:flex;flex-direction:column;gap:7px}
+.mbr .mb-fsec li{display:flex;flex-direction:column;font-size:12.5px;line-height:1.45}
+.mbr .mb-avisoficha{display:flex;flex-direction:column;gap:5px;padding:9px 11px;border-radius:10px;font-size:12px;
+background:color-mix(in srgb,var(--mb-yellow) 14%,transparent);
+border:1px solid color-mix(in srgb,var(--mb-yellow) 55%,transparent)}
+.mbr .mb-avisoficha b{display:flex;align-items:center;gap:7px}
+.mbr .mb-cands{display:flex;flex-direction:column;gap:6px}
+.mbr .mb-cands li{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:10px;background:var(--mb-hover)}
+.mbr .mb-cands li>div{flex:1;min-width:0;display:flex;flex-direction:column}
+.mbr .mb-elegir{display:flex;flex-direction:column;align-items:flex-start;gap:7px}
+.mbr .mb-elegir .mb-cp{align-self:stretch}
+.mbr .mb-cierre{display:flex;flex-direction:column;gap:14px;min-width:0}
+.mbr .mb-cierre>*{flex-shrink:0}
+.mbr .mb-cierre fieldset{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;margin:0;
+padding:0;border:0}
+.mbr .mb-cierre fieldset>.mb-btn{align-self:flex-start}
+.mbr .mb-cierre fieldset>.mb-bh{margin:10px 0 0}
+.mbr .mb-cierre fieldset>ul{display:flex;flex-direction:column;gap:8px}
+.mbr li.mb-ci{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;
+border:1px solid var(--mb-l2);background:var(--mb-card)}
+.mbr .mb-ci.linea,.mbr li.mb-ci.linea{display:flex;flex-direction:row;align-items:flex-start;gap:6px}
+.mbr .mb-ci.linea>.mb-cp{flex:1}
+.mbr .mb-ci.linea>.mb-x{margin-top:17px}
+.mbr .mb-cps.tres{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+.mbr .mb-guardar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.mbr :is(.mb-cierre,.mb-ficha) :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;min-height:34px;
+margin:0;padding:6px 10px;border-radius:9px;border:1px solid var(--mb-l1);background:var(--mb-bg);color:var(--mb-t1);
+font:inherit;font-size:13px;box-shadow:none}
+.mbr :is(.mb-cierre,.mb-ficha) textarea{resize:vertical;line-height:1.5;field-sizing:content;max-height:260px}
+.mbr :is(.mb-cierre,.mb-ficha) :is(input,select,textarea):focus-visible{outline:2px solid var(--mb-accent);
+outline-offset:1px}
+.mbr .mb-cierre .mb-casilla input{accent-color:var(--mb-accent)}
+.mbr .mb-enplat{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.mbr .mb-rev{display:flex;flex-direction:column;gap:10px;padding-top:10px;border-top:1px solid var(--mb-l1);
+min-width:0;font-size:12.5px;overflow-wrap:anywhere}
+.mbr .mb-rev ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+.mbr .mb-rev ul{list-style:disc;padding-left:20px}
+.mbr .mb-rev li p{white-space:pre-wrap;color:var(--mb-t2)}
+.dark .mbr :is(.mb-cierre,.mb-ficha) :is(input,select){color-scheme:dark}
+.mbr:not(.mb-ancho) :is(.mb-cierre,.mb-ficha) :is(.mb-btn,select,input:not([type=checkbox])){min-height:40px}
+.mbr:not(.mb-ancho) .mb-cierre .mb-x{width:40px;height:40px}
+.mbr:not(.mb-ancho) .mb-cierre .mb-tj input:not([type=checkbox]){height:40px}
 
 @keyframes mbr-pulso{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,#cf2d56 45%,transparent)}60%{box-shadow:0 0 0 5px transparent}}
 @keyframes mbr-onda{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}

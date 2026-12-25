@@ -8,9 +8,11 @@ Corre DENTRO del dashboard (detrás de su auth). Reglas:
   `systemd-run --scope` con timeout: el vigía que lanza `conectar` queda en su propio scope y no muere
   si se reinicia el dashboard, ni cuenta contra su MemoryHigh.
 - Calendar: lectura, salvo crear un evento en dos pasos (revisar → crear con vale, meetbot.propuestas).
+- Plataforma: solo escribe tareas, en dos pasos (revisar → crear con vale, meetbot.cierre).
   Nada se escribe en el chat de la reunión (el saludo lo pone la sesión al entrar).
 """
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -38,7 +40,7 @@ REPO = _localizar_repo(AQUI, os.environ)
 if REPO not in sys.path:
     sys.path.append(REPO)  # append: nunca sombrea módulos del dashboard
 
-from meetbot import calendario, config, propuestas  # noqa: E402
+from meetbot import calendario, cierre, config, propuestas  # noqa: E402
 from meetbot import mcp_servidor as m  # noqa: E402
 
 PY = "/usr/bin/python3"
@@ -881,7 +883,115 @@ def capacidades():
         chat = bool(version) and getattr(sys.modules.get("_meetbot_guardia"), "version", None) == version
     except Exception:  # noqa: BLE001  (sin Hermes no hay chat)
         pass
-    return {"version": version, "chat": chat, "crear_eventos": True}
+    return {"version": version, "chat": chat, "crear_eventos": True, "ficha": True, "cierre": True}
+
+
+# ---------- ficha del cliente y cierre (F3/F4) ----------
+def _traducido(fn, *a, **k):
+    """Errores de cierre, ficha y Plataforma (llevan .codigo) → ErrorPanel. Un 401/403 ajeno no es del panel."""
+    try:
+        return fn(*a, **k)
+    except ErrorPanel:
+        raise
+    except ValueError:
+        raise ErrorPanel("Petición no válida.")
+    except Exception as e:  # noqa: BLE001
+        if not hasattr(e, "codigo"):
+            raise
+        c = e.codigo
+        raise ErrorPanel(str(e), c if type(c) is int and 400 <= c < 600 and c not in (401, 403) else 502)
+
+
+def _cuerpo(body, *claves):
+    """Exactamente esas claves, ni más ni menos."""
+    if not isinstance(body, dict) or set(body) != set(claves):
+        raise ErrorPanel("La petición debe llevar solo: " + ", ".join(claves) + ".")
+    return [body[c] for c in claves]
+
+
+def _modulo_ficha():
+    try:
+        return importlib.import_module("meetbot.ficha")  # perezoso: su falta no tumba el resto del panel
+    except ImportError:
+        raise ErrorPanel("La ficha no está disponible en este servidor.", 503)
+
+
+def _evento_del_calendario(evento_id, http=None, ahora=None, env=None):
+    """El evento lo pone el servidor, nunca el navegador: la caché de la agenda o, si no está, Calendar."""
+    if not isinstance(evento_id, str) or not RX_EVENTO.fullmatch(evento_id):
+        raise ErrorPanel("Id de evento no válido.")
+    ahora = (ahora or datetime.now(calendario.BOGOTA)).astimezone(calendario.BOGOTA)
+    with _candado_agenda:
+        vistos = [e for t, evs in _cache_agenda.values() if time.monotonic() - t < 600 for e in evs]
+    ev = next((e for e in vistos if e.get("id") == evento_id), None)
+    if ev is None:
+        try:
+            evs = calendario.eventos(ahora - timedelta(days=7), ahora + timedelta(days=60), http=http, ahora=ahora,
+                                     env=env)
+        except (calendario.ErrorCalendario, OSError):
+            raise ErrorPanel("No pude consultar el calendario; inténtalo de nuevo en un momento.", 502)
+        ev = next((e for e in evs if e.get("id") == evento_id), None)
+    if ev is None:
+        raise ErrorPanel("No encuentro ese evento en el calendario.", 404)
+    return ev
+
+
+def ficha_panel(body, http=None, ahora=None, env=None):
+    evento_id, = _cuerpo(body, "evento_id")
+    mod = _modulo_ficha()
+    ev = _evento_del_calendario(evento_id, http=http, ahora=ahora, env=env)
+    return _traducido(mod.ficha, ev)
+
+
+def ficha_elegir_panel(body, http=None, ahora=None, env=None):
+    evento_id, slug = _cuerpo(body, "evento_id", "slug")
+    if slug is not None and not (isinstance(slug, str) and m.RX_SLUG.fullmatch(slug)):
+        raise ErrorPanel("Slug de cliente no válido.")
+    mod = _modulo_ficha()
+    ev = _evento_del_calendario(evento_id, http=http, ahora=ahora, env=env)
+    r = _traducido(mod.elegir, ev["id"], slug, serie=ev.get("recurringEventId"))
+    return {"ok": True} if r is None else r
+
+
+def _terminada(reunion, base=None, ahora=None):
+    """(id, base, bloques del resumen) de una reunión que ya terminó."""
+    if not isinstance(reunion, str) or not RX_REUNION.fullmatch(reunion):
+        raise ErrorPanel("Id de reunión no válido.")
+    base = m._base(base)
+    try:
+        ruta = elegir(reunion, base, ahora)[0]
+    except m.ErrorReunion:
+        raise ErrorPanel("No existe esa reunión.", 404)
+    if _viva(_estado_de(ruta), ahora or datetime.now(calendario.BOGOTA)):
+        raise ErrorPanel("La reunión sigue en curso: el cierre se hace cuando termine.", 409)
+    return reunion, base, bloques_de(_leer_resumen(ruta)[1])
+
+
+def cierre_panel(reunion, base=None, ahora=None):
+    reunion, base, bloques = _terminada(reunion, base, ahora)
+    return _traducido(cierre.cierre, reunion, bloques, base=base)
+
+
+def cierre_guardar_panel(body, base=None, ahora=None):
+    reunion, version, cambios = _cuerpo(body, "reunion", "version", "cambios")
+    reunion, base, bloques = _terminada(reunion, base, ahora)
+    return _traducido(cierre.guardar, reunion, version, cambios, bloques, base=base)
+
+
+def cierre_proyectos_panel(api=None):
+    return _traducido(cierre.proyectos, api=api)
+
+
+def tareas_revisar_panel(body, api=None, base=None, ahora=None):
+    reunion, version, proyecto_id, ids = _cuerpo(body, "reunion", "version", "proyecto_id", "ids")
+    reunion, base, bloques = _terminada(reunion, base, ahora)
+    return _traducido(cierre.revisar_tareas, reunion, version, proyecto_id, ids, bloques, api=api, base=base,
+                      ahora=ahora)
+
+
+def tareas_crear_panel(body, api=None, ahora=None):
+    vale, = _cuerpo(body, "vale")
+    return _traducido(cierre.crear_tareas, vale, api=api, ahora=ahora)
 
 
 # ---------- página móvil (misma API, sin Desktop) ----------
@@ -944,6 +1054,34 @@ else:
     @router.get("/capacidades")
     def ruta_capacidades():
         return _http(capacidades)
+
+    @router.post("/ficha")
+    def ruta_ficha(body: dict):
+        return _http(ficha_panel, body)
+
+    @router.post("/ficha/elegir")
+    def ruta_ficha_elegir(body: dict):
+        return _http(ficha_elegir_panel, body)
+
+    @router.get("/cierre")
+    def ruta_cierre(reunion: str = ""):
+        return _http(cierre_panel, reunion)
+
+    @router.post("/cierre/guardar")
+    def ruta_cierre_guardar(body: dict):
+        return _http(cierre_guardar_panel, body)
+
+    @router.get("/cierre/proyectos")
+    def ruta_cierre_proyectos():
+        return _http(cierre_proyectos_panel)
+
+    @router.post("/cierre/tareas/revisar")
+    def ruta_tareas_revisar(body: dict):
+        return _http(tareas_revisar_panel, body)
+
+    @router.post("/cierre/tareas/crear")
+    def ruta_tareas_crear(body: dict):
+        return _http(tareas_crear_panel, body)
 
     @router.get("/movil", response_class=HTMLResponse)
     def ruta_movil():
